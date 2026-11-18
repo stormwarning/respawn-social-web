@@ -53,7 +53,13 @@ export const $lxm = $nsid
 /** One activity event. `type` selects which optional fields are present. */
 type FeedItem = {
   $type?: 'social.respawn.feed.getActivity#feedItem'
-  type: 'backlogAdd' | 'follow' | 'log' | 'logLike' | l.UnknownString
+  type:
+    | 'backlogAdd'
+    | 'follow'
+    | 'log'
+    | 'logLike'
+    | 'logComment'
+    | l.UnknownString
   uri: l.AtUriString
 
   /**
@@ -63,7 +69,7 @@ type FeedItem = {
   createdAt: l.DatetimeString
 
   /**
-   * Present on backlogAdd, log, and logLike (the liked log's game).
+   * Present on backlogAdd, log, logLike, and logComment (the subject log's game).
    */
   game?: RespawnDefs.GameRef
 
@@ -78,9 +84,14 @@ type FeedItem = {
   subject?: l.DidString
 
   /**
-   * Present on log (the log itself) and logLike (the liked log).
+   * Present on log (the log itself), logLike (the liked log), and logComment (the log commented on).
    */
   log?: LogView
+
+  /**
+   * Present on logComment.
+   */
+  comment?: CommentSnippet
 }
 
 export type { FeedItem }
@@ -91,7 +102,7 @@ const feedItem = /*#__PURE__*/ l.typedObject<FeedItem>(
   'feedItem',
   /*#__PURE__*/ l.object({
     type: /*#__PURE__*/ l.string<{
-      knownValues: ['backlogAdd', 'follow', 'log', 'logLike']
+      knownValues: ['backlogAdd', 'follow', 'log', 'logLike', 'logComment']
     }>(),
     uri: /*#__PURE__*/ l.string({ format: 'at-uri' }),
     did: /*#__PURE__*/ l.string({ format: 'did' }),
@@ -110,10 +121,36 @@ const feedItem = /*#__PURE__*/ l.typedObject<FeedItem>(
     log: /*#__PURE__*/ l.optional(
       /*#__PURE__*/ l.ref<LogView>((() => logView) as any),
     ),
+    comment: /*#__PURE__*/ l.optional(
+      /*#__PURE__*/ l.ref<CommentSnippet>((() => commentSnippet) as any),
+    ),
   }),
 )
 
 export { feedItem }
+
+type CommentSnippet = {
+  $type?: 'social.respawn.feed.getActivity#commentSnippet'
+  uri: l.AtUriString
+
+  /**
+   * The comment's text, cut to 280 characters with an ellipsis when longer.
+   */
+  text: string
+}
+
+export type { CommentSnippet }
+
+const commentSnippet = /*#__PURE__*/ l.typedObject<CommentSnippet>(
+  $nsid,
+  'commentSnippet',
+  /*#__PURE__*/ l.object({
+    uri: /*#__PURE__*/ l.string({ format: 'at-uri' }),
+    text: /*#__PURE__*/ l.string(),
+  }),
+)
+
+export { commentSnippet }
 
 /** A log as the feed shows it. */
 type LogView = {
@@ -131,6 +168,11 @@ type LogView = {
   number: number
 
   /**
+   * Visible comments on the log, after its replygate.
+   */
+  commentCount?: number
+
+  /**
    * The social.respawn.feed.log record.
    */
   record: l.LexMap
@@ -146,6 +188,9 @@ const logView = /*#__PURE__*/ l.typedObject<LogView>(
     uri: /*#__PURE__*/ l.string({ format: 'at-uri' }),
     did: /*#__PURE__*/ l.string({ format: 'did' }),
     number: /*#__PURE__*/ l.integer({ minimum: 1 }),
+    commentCount: /*#__PURE__*/ l.optional(
+      /*#__PURE__*/ l.integer({ minimum: 0 }),
+    ),
     record: /*#__PURE__*/ l.lexMap(),
   }),
 )

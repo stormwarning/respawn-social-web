@@ -97,6 +97,20 @@ commenter’s PDS but the author can choose to hide them.
 
 ## `social.respawn.feed.comment`
 
+A comment on a log (lists later), stored in the commenter's repo. Only a log
+with a review can be commented on.
+
+- text: string (max 3000 graphemes)
+- facets: rich-text facets (unused by the web app so far)
+- subject: strongRef to the log
+- parent: strongRef to another comment, for threaded replies (not written yet;
+  the list is flat)
+
+The log's author can't delete someone else's comment, but their
+`social.respawn.feed.replygate` record controls what the appview shows: `allow`
+limits who can comment, and `hiddenComments` hides individual ones. See
+`services/appview/README.md` for the rules.
+
 ## `social.respawn.graph.follow`
 
 ## `social.respawn.graph.block`
