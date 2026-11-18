@@ -4,6 +4,7 @@
 
 export * as comment from './feed/comment.ts'
 export * as getActivity from './feed/getActivity.ts'
+export * as getComments from './feed/getComments.ts'
 export * as like from './feed/like.ts'
 export * as log from './feed/log.ts'
 export * as replygate from './feed/replygate.ts'

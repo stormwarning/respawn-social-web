@@ -58,7 +58,7 @@
 			"properties": {
 				"type": {
 					"type": "string",
-					"knownValues": ["backlogAdd", "follow", "log", "logLike"]
+					"knownValues": ["backlogAdd", "follow", "log", "logLike", "logComment"]
 				},
 				"uri": {
 					"type": "string",
@@ -76,7 +76,7 @@
 				"game": {
 					"type": "ref",
 					"ref": "social.respawn.defs#gameRef",
-					"description": "Present on backlogAdd, log, and logLike (the liked log's game)."
+					"description": "Present on backlogAdd, log, logLike, and logComment (the subject log's game)."
 				},
 				"cover": {
 					"type": "ref",
@@ -91,7 +91,26 @@
 				"log": {
 					"type": "ref",
 					"ref": "#logView",
-					"description": "Present on log (the log itself) and logLike (the liked log)."
+					"description": "Present on log (the log itself), logLike (the liked log), and logComment (the log commented on)."
+				},
+				"comment": {
+					"type": "ref",
+					"ref": "#commentSnippet",
+					"description": "Present on logComment."
+				}
+			}
+		},
+		"commentSnippet": {
+			"type": "object",
+			"required": ["uri", "text"],
+			"properties": {
+				"uri": {
+					"type": "string",
+					"format": "at-uri"
+				},
+				"text": {
+					"type": "string",
+					"description": "The comment's text, cut to 280 characters with an ellipsis when longer."
 				}
 			}
 		},
@@ -113,6 +132,11 @@
 					"type": "integer",
 					"minimum": 1,
 					"description": "1-based position among the author's logs of this game, oldest first by createdAt. Addresses the log's page."
+				},
+				"commentCount": {
+					"type": "integer",
+					"minimum": 0,
+					"description": "Visible comments on the log, after its replygate."
 				},
 				"record": {
 					"type": "unknown",
