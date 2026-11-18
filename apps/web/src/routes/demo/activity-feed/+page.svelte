@@ -83,6 +83,7 @@ function item(
 		coverUrl: null,
 		subject: null,
 		log: null,
+		comment: null,
 		...extra,
 	}
 }
@@ -136,6 +137,29 @@ function logLike(
 			commentCount: 0,
 		},
 		...extra,
+	})
+}
+
+const LONG_COMMENT =
+	'Completely agree about the second act. I bounced off it twice before it clicked, and the moment it did I could not put it down — the way every run feeds the story is something I have not seen anywhere else, and I keep thinking about the ending weeks later.…'
+
+function logComment(
+	by: FeedActor,
+	author: FeedActor,
+	game: Game,
+	text = 'This is exactly how I felt about it.',
+	commentCount = 1,
+) {
+	return item('logComment', by, {
+		game,
+		log: {
+			url: `/${author.handle ?? author.did}/game/${game.slug}/`,
+			author,
+			record: record(game, { ...REVIEW, rating: 8 }),
+			coverUrl: null,
+			commentCount,
+		},
+		comment: { uri: `at://${by.did}/social.respawn.feed.comment/${seq}`, text },
 	})
 }
 
@@ -237,6 +261,21 @@ const sections: Section[] = [
 			{ label: 'author has no display name', item: logLike(alex, handleOnly, games.celeste) },
 			{ label: 'author has no handle', item: logLike(alex, didOnly, games.celeste) },
 			{ label: 'long names + long title', item: logLike(longName, longName, games.longTitle) },
+		],
+	},
+	{
+		id: 'log-comment',
+		title: 'Log comment',
+		note: 'Only a log with a review takes comments. The appview cuts the quote to 280 characters.',
+		variants: [
+			{ label: 'other comments on viewer', item: logComment(alex, viewer, games.hades) },
+			{ label: 'viewer comments on other', item: logComment(viewer, jordan, games.eldenRing) },
+			{ label: 'other comments on other', item: logComment(sam, jordan, games.celeste) },
+			{
+				label: 'long comment (cut by the appview)',
+				item: logComment(alex, viewer, games.hades, LONG_COMMENT, 4),
+			},
+			{ label: 'long names + long title', item: logComment(longName, longName, games.longTitle) },
 		],
 	},
 	{

@@ -1,5 +1,5 @@
 import { Collections } from '@respawn-social/lexicons'
-import type { FeedItem, FeedLogView, FeedPage } from '$lib/server/appview'
+import type { FeedCommentSnippet, FeedItem, FeedLogView, FeedPage } from '$lib/server/appview'
 import { resolveIds } from '$lib/server/backend'
 import type { ResolveResult } from '$lib/types/game'
 import { loadGameRecord, type CoverRef } from '$lib/atproto/game'
@@ -27,8 +27,10 @@ export interface HydratedFeedItem {
 	game: { igdbId: number; slug: string; title: string } | null
 	coverUrl: string | null
 	subject: FeedActor | null
-	/** Set on log (the log itself) and logLike (the log liked). */
+	/** Set on log (the log itself), logLike (the log liked), and logComment (the log commented on). */
 	log: FeedLog | null
+	/** Set on logComment. */
+	comment: FeedCommentSnippet | null
 }
 
 export interface FeedLog {
@@ -58,7 +60,7 @@ export function isUnreleased(result: ResolveResult | undefined, now: Date): bool
 }
 
 /**
- * Drop log and logLike rows whose game isn't out yet. Checked fresh on every
+ * Drop rows about a log (log, logLike, logComment) whose game isn't out yet. Checked fresh on every
  * read, against the backend rather than anything stored on the log, because
  * release dates slip. The rows reappear in place once the game ships.
  */
@@ -102,11 +104,62 @@ export async function hydrateFeed(page: FeedPage, fetchFn?: typeof fetch): Promi
 		if (item.subject) dids.add(item.subject)
 		if (item.log) dids.add(item.log.did)
 	}
+	const { actorFor, pdsByDid } = await hydrateActors(dids)
 
+	// Logs are written without a cover; it lives on the author's game record.
+	const gameCovers = new Map<string, CoverRef | undefined>()
+	await Promise.all(
+		feed.flatMap((item) => {
+			const log = item.log
+			const pds = log && pdsByDid.get(log.did)
+			if (!log || log.record.cover || !pds) return []
+			const key = gameCoverKey(log)
+			if (gameCovers.has(key)) return []
+			gameCovers.set(key, undefined)
+			return loadGameRecord(publicAgent(pds), log.did, log.record.game.igdbId)
+				.then((record) => gameCovers.set(key, record?.cover))
+				.catch(() => {})
+		}),
+	)
+
+	return {
+		cursor: page.cursor,
+		items: feed.map((item) => ({
+			type: item.type,
+			uri: item.uri,
+			createdAt: item.createdAt,
+			actor: actorFor(item.did),
+			game: item.game ?? null,
+			coverUrl: blobUrl(pdsByDid.get(item.did), item.did, item.cover?.image),
+			subject: item.subject ? actorFor(item.subject) : null,
+			log: item.log
+				? hydrateLog(
+						item.log,
+						actorFor(item.log.did),
+						pdsByDid.get(item.log.did),
+						gameCovers.get(gameCoverKey(item.log)),
+					)
+				: null,
+			comment: item.type === 'logComment' ? (item.comment ?? null) : null,
+		})),
+	}
+}
+
+export interface HydratedActors {
+	/** The actor for a DID, falling back to a bare DID when it wasn't hydrated. */
+	actorFor: (did: string) => FeedActor
+	pdsByDid: Map<string, string | undefined>
+}
+
+/**
+ * Handle, profile, and avatar for each DID, plus its PDS. A lookup that fails
+ * leaves the DID showing rather than failing the page.
+ */
+export async function hydrateActors(dids: Iterable<string>): Promise<HydratedActors> {
 	const actors = new Map<string, FeedActor>()
 	const pdsByDid = new Map<string, string | undefined>()
 	await Promise.all(
-		[...dids].map(async (did) => {
+		[...new Set(dids)].map(async (did) => {
 			const [handle, pds] = await Promise.all([
 				resolveHandleForDid(did).catch(() => null),
 				resolvePdsEndpoint(did as Did | AtprotoDid).catch(() => undefined),
@@ -129,45 +182,10 @@ export async function hydrateFeed(page: FeedPage, fetchFn?: typeof fetch): Promi
 			actors.set(did, { did, handle, displayName, pronouns, avatarUrl })
 		}),
 	)
-
-	// Logs are written without a cover; it lives on the author's game record.
-	const gameCovers = new Map<string, CoverRef | undefined>()
-	await Promise.all(
-		feed.flatMap((item) => {
-			const log = item.log
-			const pds = log && pdsByDid.get(log.did)
-			if (!log || log.record.cover || !pds) return []
-			const key = gameCoverKey(log)
-			if (gameCovers.has(key)) return []
-			gameCovers.set(key, undefined)
-			return loadGameRecord(publicAgent(pds), log.did, log.record.game.igdbId)
-				.then((record) => gameCovers.set(key, record?.cover))
-				.catch(() => {})
-		}),
-	)
-
-	const actorFor = (did: string): FeedActor =>
-		actors.get(did) ?? { did, handle: null, displayName: null, pronouns: null, avatarUrl: null }
-
 	return {
-		cursor: page.cursor,
-		items: feed.map((item) => ({
-			type: item.type,
-			uri: item.uri,
-			createdAt: item.createdAt,
-			actor: actorFor(item.did),
-			game: item.game ?? null,
-			coverUrl: blobUrl(pdsByDid.get(item.did), item.did, item.cover?.image),
-			subject: item.subject ? actorFor(item.subject) : null,
-			log: item.log
-				? hydrateLog(
-						item.log,
-						actorFor(item.log.did),
-						pdsByDid.get(item.log.did),
-						gameCovers.get(gameCoverKey(item.log)),
-					)
-				: null,
-		})),
+		actorFor: (did) =>
+			actors.get(did) ?? { did, handle: null, displayName: null, pronouns: null, avatarUrl: null },
+		pdsByDid,
 	}
 }
 
@@ -186,7 +204,6 @@ function hydrateLog(
 		author,
 		record: log.record,
 		coverUrl: blobUrl(pds, log.did, (log.record.cover ?? gameCover)?.image),
-		// The appview doesn't count comments yet.
-		commentCount: 0,
+		commentCount: log.commentCount ?? 0,
 	}
 }

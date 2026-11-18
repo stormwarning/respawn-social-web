@@ -66,7 +66,8 @@ export interface RespawnReplygateRecord {
 	createdAt: string
 }
 
-const REPLY_RULE_TYPES: Record<ReplyRule, string> = {
+/** Lexicon `$type` of each replygate rule. */
+export const REPLY_RULE_TYPES: Record<ReplyRule, string> = {
 	followers: `${Collections.replygate}#followerRule`,
 	following: `${Collections.replygate}#followingRule`,
 	mention: `${Collections.replygate}#mentionRule`,

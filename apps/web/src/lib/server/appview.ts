@@ -1,5 +1,6 @@
 import { env } from '$env/dynamic/private'
 import type { BlobRef } from '@atproto/api'
+import type { RespawnCommentRecord } from '$lib/atproto/comment'
 import type { RespawnLogRecord } from '$lib/atproto/log'
 
 /** Views returned by HappyView (see services/appview for the deployment runbook). */
@@ -21,7 +22,16 @@ export interface FeedLogView {
 	did: string
 	/** 1-based, per author and game, oldest first: the log page's `[n]` segment. */
 	number: number
+	/** Visible comments, after the log's replygate. */
+	commentCount?: number
 	record: RespawnLogRecord
+}
+
+/** The start of a comment, as a logComment feed item quotes it. */
+export interface FeedCommentSnippet {
+	uri: string
+	/** Cut to 280 characters, with an ellipsis when longer. */
+	text: string
 }
 
 /**
@@ -29,7 +39,7 @@ export interface FeedLogView {
  * `type` selects which optional fields are set.
  */
 export interface FeedItem {
-	type: 'backlogAdd' | 'follow' | 'log' | 'logLike' | (string & {})
+	type: 'backlogAdd' | 'follow' | 'log' | 'logLike' | 'logComment' | (string & {})
 	uri: string
 	did: string
 	createdAt: string
@@ -37,6 +47,7 @@ export interface FeedItem {
 	cover?: FeedCover
 	subject?: string
 	log?: FeedLogView
+	comment?: FeedCommentSnippet
 }
 
 export interface FeedPage {
@@ -51,7 +62,7 @@ export function appviewEnabled(): boolean {
 
 async function xrpc<T>(
 	nsid: string,
-	params: Record<string, string | number | null | undefined>,
+	params: Record<string, string | number | boolean | null | undefined>,
 	fetchFn: typeof fetch = fetch,
 ): Promise<T> {
 	const base = env.HAPPYVIEW_URL
@@ -106,3 +117,40 @@ export const getActivity = (
 	}: { filter?: ActivityFilter; limit?: number; cursor?: string | null } = {},
 	fetchFn?: typeof fetch,
 ) => xrpc<FeedPage>('social.respawn.feed.getActivity', { actor, filter, limit, cursor }, fetchFn)
+
+/** One comment, matching `social.respawn.feed.getComments#commentView`. */
+export interface CommentView {
+	uri: string
+	cid: string
+	/** The commenter. */
+	did: string
+	record: RespawnCommentRecord
+	/** The log's author hid it; only returned with `includeHidden`. */
+	hidden?: boolean
+}
+
+export interface CommentPage {
+	comments: CommentView[]
+	cursor?: string | null
+	/** Visible comments in total, never counting hidden ones. */
+	count: number
+}
+
+/**
+ * Comments on a log, oldest first, with its replygate applied. `includeHidden`
+ * is for the log's author, who needs the comments they hid to unhide them.
+ */
+export const getComments = (
+	subject: string,
+	{
+		limit,
+		cursor,
+		includeHidden,
+	}: { limit?: number; cursor?: string | null; includeHidden?: boolean } = {},
+	fetchFn?: typeof fetch,
+) =>
+	xrpc<CommentPage>(
+		'social.respawn.feed.getComments',
+		{ subject, limit, cursor, includeHidden: includeHidden || undefined },
+		fetchFn,
+	)

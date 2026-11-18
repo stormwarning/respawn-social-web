@@ -3,6 +3,7 @@ import type { HydratedFeed, FeedActor } from '$lib/server/feed'
 import ActivityBacklog from './activity-backlog.svelte'
 import ActivityFollow from './activity-follow.svelte'
 import ActivityLog from './activity-log.svelte'
+import ActivityLogComment from './activity-log-comment.svelte'
 import ActivityLogLike from './activity-log-like.svelte'
 import Divider from './divider.svelte'
 
@@ -69,6 +70,13 @@ function activityActor(actor: FeedActor) {
 					<ActivityLogLike
 						actor={activityActor(item.actor)}
 						log={{ ...item.log, author: activityActor(item.log.author) }}
+						createdAt={item.createdAt}
+					/>
+				{:else if item.type === 'logComment' && item.log && item.comment}
+					<ActivityLogComment
+						actor={activityActor(item.actor)}
+						log={{ ...item.log, author: activityActor(item.log.author) }}
+						comment={item.comment}
 						createdAt={item.createdAt}
 					/>
 				{/if}
