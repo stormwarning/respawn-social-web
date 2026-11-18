@@ -6,13 +6,15 @@
 -- (the union). Attach in HappyView as
 -- `xrpc.query:social.respawn.feed.getActivity`.
 --
--- Event types: backlog adds, follows, logs, and likes of logs. `incoming` is
--- "someone followed you" or "someone liked your log". Likes of anything other
--- than a log, likes of your own log, and likes of a log without a review (only
--- a review can be liked; another client may still write one, or the author may
--- remove the review later) are left out. Indexing comments means
--- adding the collection to the `collection IN (…)` list, mapping its record
--- onto a #feedItem, and widening the incoming clause to its subject field.
+-- Event types: backlog adds, follows, logs, and likes of and comments on logs.
+-- `incoming` is "someone followed you", "someone liked your log", or "someone
+-- commented on your log". Likes and comments of anything other than a log, on
+-- your own log, or on a log without a review (only a review can be liked or
+-- commented on; another client may still write one, or the author may remove
+-- the review later) are left out. So are comments the log's replygate hides or
+-- doesn't allow, which can leave a page short of `limit`.
+--
+-- Every log on a page carries `commentCount`: its visible comments.
 --
 -- The feed orders logs by their createdAt like everything else; `datePlayed`
 -- is for the profile. Logs of unreleased games are held back by the web app,
@@ -30,11 +32,14 @@ local BACKLOG = 'social.respawn.backlog.item'
 local FOLLOW = 'social.respawn.graph.follow'
 local LOG = 'social.respawn.feed.log'
 local LIKE = 'social.respawn.feed.like'
+local COMMENT = 'social.respawn.feed.comment'
 -- A liked log's at-uri contains this; a liked list or comment's doesn't.
 local LOG_PATH = '/' .. LOG .. '/'
 local MAX_FOLLOWS = 500
 local DEFAULT_LIMIT = 30
 local MAX_LIMIT = 50
+-- A feed item quotes this much of a comment; the log page shows the rest.
+local SNIPPET_LENGTH = 280
 local FILTERS = { all = true, author = true, incoming = true, following = true }
 
 -- SQL varies by backend: `$1,$2,…` vs `?` placeholders, and JSON field access.
@@ -235,6 +240,235 @@ local function number_logs(d, logs)
 	return numbers
 end
 
+---------------------------------------------------------------------------
+-- Comment visibility. KEEP IN SYNC with the copy in getComments.lua —
+-- HappyView scripts can't `require` one another.
+---------------------------------------------------------------------------
+
+local VIS_FOLLOW = 'social.respawn.graph.follow'
+local VIS_REPLYGATE = 'social.respawn.feed.replygate'
+local VIS_MENTION = 'social.respawn.richtext.facet#mention'
+local VIS_RULE_FOLLOWER = VIS_REPLYGATE .. '#followerRule'
+local VIS_RULE_FOLLOWING = VIS_REPLYGATE .. '#followingRule'
+local VIS_RULE_MENTION = VIS_REPLYGATE .. '#mentionRule'
+
+local function vis_rkey(uri)
+	return string.match(uri, '([^/]+)$')
+end
+
+-- `values` as a placeholder list, appending each to `binds` in order.
+local function vis_in_list(d, binds, values)
+	local phs = {}
+	for _, value in ipairs(values) do
+		table.insert(binds, value)
+		table.insert(phs, d.ph(#binds))
+	end
+	return '(' .. table.concat(phs, ', ') .. ')'
+end
+
+-- DIDs mentioned in a log's review.
+local function vis_mentions(record)
+	local dids = {}
+	local review = type(record) == 'table' and record.review
+	if type(review) ~= 'table' or type(review.facets) ~= 'table' then return dids end
+	for _, facet in ipairs(review.facets) do
+		if type(facet) == 'table' and type(facet.features) == 'table' then
+			for _, feature in ipairs(facet.features) do
+				if type(feature) == 'table' and feature['$type'] == VIS_MENTION and feature.did then
+					dids[feature.did] = true
+				end
+			end
+		end
+	end
+	return dids
+end
+
+-- Each log's replygate, keyed by log uri. The replygate shares its log's rkey.
+-- `allow` is nil when absent (anyone), a possibly-empty list of rule types
+-- otherwise; `hidden` is a set of comment uris.
+local function vis_replygates(d, logs)
+	local gates = {}
+	local gate_uris, log_for_gate = {}, {}
+	for _, log in ipairs(logs) do
+		local gate_uri = 'at://' .. log.did .. '/' .. VIS_REPLYGATE .. '/' .. vis_rkey(log.uri)
+		if not log_for_gate[gate_uri] then
+			log_for_gate[gate_uri] = log.uri
+			table.insert(gate_uris, gate_uri)
+		end
+	end
+	if #gate_uris == 0 then return gates end
+
+	local binds = { VIS_REPLYGATE }
+	local sql = 'SELECT uri, '
+		.. d.record_text
+		.. ' AS record FROM happyview_records WHERE collection = '
+		.. d.ph(1)
+		.. ' AND uri IN '
+		.. vis_in_list(d, binds, gate_uris)
+
+	for _, row in ipairs(db.raw(sql, binds)) do
+		local rec = json.decode(row.record)
+		local gate = { hidden = {} }
+		if type(rec.allow) == 'table' then
+			gate.allow = {}
+			for _, rule in ipairs(rec.allow) do
+				if type(rule) == 'table' and rule['$type'] then table.insert(gate.allow, rule['$type']) end
+			end
+		end
+		if type(rec.hiddenComments) == 'table' then
+			for _, uri in ipairs(rec.hiddenComments) do
+				gate.hidden[uri] = true
+			end
+		end
+		gates[log_for_gate[row.uri]] = gate
+	end
+	return gates
+end
+
+-- Follow edges among `dids`, as a set of `<follower> <followed>` keys. DIDs
+-- never contain a space.
+local function vis_follows(d, dids)
+	local edges = {}
+	if #dids == 0 then return edges end
+	local binds = { VIS_FOLLOW }
+	local did_list = vis_in_list(d, binds, dids)
+	local subject_list = vis_in_list(d, binds, dids)
+	local sql = 'SELECT did, '
+		.. d.json_text('subject')
+		.. ' AS subject FROM happyview_records WHERE collection = '
+		.. d.ph(1)
+		.. ' AND did IN '
+		.. did_list
+		.. ' AND '
+		.. d.json_text('subject')
+		.. ' IN '
+		.. subject_list
+	for _, row in ipairs(db.raw(sql, binds)) do
+		if row.subject then edges[row.did .. ' ' .. row.subject] = true end
+	end
+	return edges
+end
+
+-- Visibility of each comment: 'visible', 'hidden' (the author hid it), or nil
+-- (the replygate doesn't allow its author). `logs` is a list of
+-- `{ uri, did, record }`; `comments` a list of `{ uri, did, subject }`, where
+-- `subject` is the commented log's uri. A comment whose log isn't in `logs` is
+-- nil too.
+local function comment_visibility(d, logs, comments)
+	local result = {}
+	if #comments == 0 then return result end
+
+	local log_by_uri = {}
+	for _, log in ipairs(logs) do
+		log_by_uri[log.uri] = log
+	end
+	local gates = vis_replygates(d, logs)
+
+	-- Only gates with a follow rule need the graph.
+	local needs_graph, people, seen = false, {}, {}
+	local function add_person(did)
+		if not seen[did] then
+			seen[did] = true
+			table.insert(people, did)
+		end
+	end
+	for _, comment in ipairs(comments) do
+		local log = log_by_uri[comment.subject]
+		local gate = log and gates[log.uri]
+		if gate and gate.allow then
+			for _, rule in ipairs(gate.allow) do
+				if rule == VIS_RULE_FOLLOWER or rule == VIS_RULE_FOLLOWING then
+					needs_graph = true
+					add_person(comment.did)
+					add_person(log.did)
+				end
+			end
+		end
+	end
+	local edges = needs_graph and vis_follows(d, people) or {}
+
+	local mentions = {}
+	for _, comment in ipairs(comments) do
+		local log = log_by_uri[comment.subject]
+		if log then
+			local gate = gates[log.uri]
+			local state = nil
+			if gate and gate.hidden[comment.uri] then
+				state = 'hidden'
+			elseif comment.did == log.did or not gate or not gate.allow then
+				-- The author can always comment on their own log.
+				state = 'visible'
+			else
+				for _, rule in ipairs(gate.allow) do
+					local allowed = false
+					if rule == VIS_RULE_FOLLOWER then
+						allowed = edges[comment.did .. ' ' .. log.did] == true
+					elseif rule == VIS_RULE_FOLLOWING then
+						allowed = edges[log.did .. ' ' .. comment.did] == true
+					elseif rule == VIS_RULE_MENTION then
+						mentions[log.uri] = mentions[log.uri] or vis_mentions(log.record)
+						allowed = mentions[log.uri][comment.did] == true
+					end
+					if allowed then
+						state = 'visible'
+						break
+					end
+				end
+			end
+			result[comment.uri] = state
+		end
+	end
+	return result
+end
+
+---------------------------------------------------------------------------
+-- End of comment visibility.
+---------------------------------------------------------------------------
+
+-- Visible comments per log, keyed by log uri. Logs without a review can't be
+-- commented on, so they're skipped and count 0.
+local function count_comments(d, logs)
+	local counts = {}
+	local reviewed, uris = {}, {}
+	for _, log in ipairs(logs) do
+		if has_review(log.record) then
+			table.insert(reviewed, log)
+			table.insert(uris, log.uri)
+		end
+	end
+	if #uris == 0 then return counts end
+
+	local binds = { COMMENT }
+	local subject_uri = d.json_text('subject.uri')
+	local sql = 'SELECT uri, did, '
+		.. subject_uri
+		.. ' AS subject FROM happyview_records WHERE collection = '
+		.. d.ph(1)
+		.. ' AND '
+		.. subject_uri
+		.. ' IN '
+		.. vis_in_list(d, binds, uris)
+
+	local comments = {}
+	for _, row in ipairs(db.raw(sql, binds)) do
+		table.insert(comments, { uri = row.uri, did = row.did, subject = row.subject })
+	end
+	local visibility = comment_visibility(d, reviewed, comments)
+	for _, comment in ipairs(comments) do
+		if visibility[comment.uri] == 'visible' then
+			counts[comment.subject] = (counts[comment.subject] or 0) + 1
+		end
+	end
+	return counts
+end
+
+-- The first SNIPPET_LENGTH characters of a comment, cut on a UTF-8 boundary.
+local function snippet(text)
+	if type(text) ~= 'string' then return '' end
+	if utf8.len(text) == nil or utf8.len(text) <= SNIPPET_LENGTH then return text end
+	return string.sub(text, 1, utf8.offset(text, SNIPPET_LENGTH + 1) - 1) .. '…'
+end
+
 function handle()
 	local actor = params.actor
 	if not actor or actor == '' then
@@ -266,7 +500,7 @@ function handle()
 	end
 
 	local collection_phs = {}
-	for _, collection in ipairs({ BACKLOG, FOLLOW, LOG, LIKE }) do
+	for _, collection in ipairs({ BACKLOG, FOLLOW, LOG, LIKE, COMMENT }) do
 		table.insert(collection_phs, bind(collection))
 	end
 
@@ -281,8 +515,9 @@ function handle()
 
 	local subject_uri = d.json_text('subject.uri')
 	if want_incoming then
-		-- Follows of the actor, and likes of the actor's logs. Each is scoped to
-		-- its collection, so the JSON comparisons never touch other rows.
+		-- Follows of the actor, and likes of and comments on the actor's logs.
+		-- Each is scoped to its collection, so the JSON comparisons never touch
+		-- other rows.
 		local follow_ph = bind(FOLLOW)
 		local subject_ph = bind(actor)
 		local follow_author_ph = bind(actor)
@@ -303,35 +538,41 @@ function handle()
 		-- a wildcard. The length is inlined: it is a number computed here, and a
 		-- bound one would leave Postgres unable to type `length($n)`.
 		local prefix = 'at://' .. actor .. LOG_PATH
-		local like_ph = bind(LIKE)
-		local prefix_ph = bind(prefix)
-		local like_author_ph = bind(actor)
-		table.insert(
-			clauses,
-			'(collection = '
-				.. like_ph
-				.. ' AND substr('
-				.. subject_uri
-				.. ', 1, '
-				.. #prefix
-				.. ') = '
-				.. prefix_ph
-				.. ' AND did <> '
-				.. like_author_ph
-				.. ')'
-		)
+		for _, collection in ipairs({ LIKE, COMMENT }) do
+			local collection_ph = bind(collection)
+			local prefix_ph = bind(prefix)
+			local author_ph = bind(actor)
+			table.insert(
+				clauses,
+				'(collection = '
+					.. collection_ph
+					.. ' AND substr('
+					.. subject_uri
+					.. ', 1, '
+					.. #prefix
+					.. ') = '
+					.. prefix_ph
+					.. ' AND did <> '
+					.. author_ph
+					.. ')'
+			)
+		end
 	end
 
 	-- A row matching several clauses is still one row, so the OR needs no dedupe.
 	local scope_clause = ' AND (' .. table.concat(clauses, ' OR ') .. ')'
 
-	-- Likes of lists or comments aren't feed events yet, and liking your own log
-	-- isn't news. `'at://' || did || '/'` is the liker's own repo prefix.
+	-- Likes of lists or comments, and comments on lists, aren't feed events
+	-- yet, and liking or commenting on your own log isn't news.
+	-- `'at://' || did || '/'` is the writer's own repo prefix.
 	local not_like_ph = bind(LIKE)
+	local not_comment_ph = bind(COMMENT)
 	local log_path_ph = bind(LOG_PATH)
-	local like_clause = ' AND (collection <> '
+	local like_clause = ' AND (collection NOT IN ('
 		.. not_like_ph
-		.. ' OR ('
+		.. ', '
+		.. not_comment_ph
+		.. ') OR ('
 		.. d.position(subject_uri, log_path_ph)
 		.. " > 0 AND substr("
 		.. subject_uri
@@ -387,28 +628,45 @@ function handle()
 		table.insert(page, { row = row, rec = json.decode(row.record) })
 	end
 
-	-- Likes carry only their log's uri; fetch the logs for the whole page at once.
-	local liked_uris = {}
+	-- Likes and comments carry only their log's uri; fetch the logs for the
+	-- whole page at once.
+	local subject_uris = {}
 	for _, entry in ipairs(page) do
 		local subject = entry.rec.subject
-		if entry.row.collection == LIKE and type(subject) == 'table' and subject.uri then
-			entry.liked_uri = subject.uri
-			table.insert(liked_uris, subject.uri)
+		local collection = entry.row.collection
+		if (collection == LIKE or collection == COMMENT) and type(subject) == 'table' and subject.uri then
+			entry.subject_uri = subject.uri
+			table.insert(subject_uris, subject.uri)
 		end
 	end
-	local liked = fetch_logs(d, liked_uris)
+	local subjects = fetch_logs(d, subject_uris)
 
-	-- Every log the page shows, written or liked, needs its number.
-	local logs = {}
+	-- Every log the page shows, written, liked, or commented on, needs its
+	-- number and comment count. A log liked and commented on in one page is
+	-- listed once.
+	local logs, listed = {}, {}
 	for _, entry in ipairs(page) do
 		if entry.row.collection == LOG and is_log(entry.rec) then
 			entry.log = { uri = entry.row.uri, did = entry.row.did, record = entry.rec }
-		elseif entry.liked_uri then
-			entry.log = liked[entry.liked_uri]
+		elseif entry.subject_uri then
+			entry.log = subjects[entry.subject_uri]
 		end
-		if entry.log then table.insert(logs, entry.log) end
+		if entry.log and not listed[entry.log.uri] then
+			listed[entry.log.uri] = true
+			table.insert(logs, entry.log)
+		end
 	end
 	local numbers = number_logs(d, logs)
+	local comment_counts = count_comments(d, logs)
+
+	-- A comment the replygate hides or disallows isn't an event.
+	local feed_comments = {}
+	for _, entry in ipairs(page) do
+		if entry.row.collection == COMMENT and entry.log then
+			table.insert(feed_comments, { uri = entry.row.uri, did = entry.row.did, subject = entry.log.uri })
+		end
+	end
+	local visibility = comment_visibility(d, logs, feed_comments)
 
 	local feed = {}
 	for _, entry in ipairs(page) do
@@ -425,17 +683,26 @@ function handle()
 		elseif row.collection == FOLLOW then
 			item.type = 'follow'
 			item.subject = rec.subject
-		elseif entry.log then
-			item.type = row.collection == LOG and 'log' or 'logLike'
+		elseif entry.log and (row.collection ~= COMMENT or visibility[row.uri] == 'visible') then
+			if row.collection == LOG then
+				item.type = 'log'
+			elseif row.collection == LIKE then
+				item.type = 'logLike'
+			else
+				item.type = 'logComment'
+				item.comment = { uri = row.uri, text = snippet(rec.text) }
+			end
 			item.game = entry.log.record.game
 			item.log = {
 				uri = entry.log.uri,
 				did = entry.log.did,
 				number = numbers[entry.log.uri] or 1,
+				commentCount = comment_counts[entry.log.uri] or 0,
 				record = entry.log.record,
 			}
 		end
-		-- A like whose log is gone, or a malformed log, has nothing to show.
+		-- A like or comment whose log is gone, a hidden comment, or a malformed
+		-- log has nothing to show.
 		if item.type then table.insert(feed, item) end
 	end
 
