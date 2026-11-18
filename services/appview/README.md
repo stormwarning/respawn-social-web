@@ -10,22 +10,28 @@ This directory holds only what we configure it with:
 | File              | Purpose                                                |
 | ----------------- | ------------------------------------------------------ |
 | `getActivity.lua` | Query script backing `social.respawn.feed.getActivity` |
+| `getComments.lua` | Query script backing `social.respawn.feed.getComments` |
 
 Lexicons live in `packages/lexicons/lexicons/`; the ones HappyView needs are
 listed below.
 
 ## What's indexed
 
-Only the collections behind the activity feeds:
+The collections behind the activity feeds and comments:
 
 - `social.respawn.backlog.item` — "added a game to their backlog"
-- `social.respawn.graph.follow` — "followed someone"
+- `social.respawn.graph.follow` — "followed someone"; also what replygate
+  follower/following rules check
 - `social.respawn.feed.log` — "completed / reviewed / rated a game"
 - `social.respawn.feed.like` — "liked someone's log" (likes of lists or
   comments are indexed but left out of the feed)
+- `social.respawn.feed.comment` — "commented on someone's log", and the
+  comment list on a log page
+- `social.respawn.feed.replygate` — not a feed event; read to decide which
+  comments are visible
 
-Comments are deliberately not indexed yet. The `incoming` filter means "someone
-followed you" or "someone liked your log".
+The `incoming` filter means "someone followed you", "someone liked your log",
+or "someone commented on your log".
 
 Logs of unreleased games are not filtered here. The web app drops them while
 hydrating a page (`apps/web/src/lib/server/feed.ts`), asking the game backend's
@@ -54,15 +60,18 @@ place, at their `createdAt`.
 
 1. **Record lexicons** — Lexicons → Add Lexicon, then upload
    `social.respawn.backlog.item`, `social.respawn.graph.follow`,
-   `social.respawn.feed.log`, and `social.respawn.feed.like`, plus what they
-   reference: `social.respawn.defs`, `social.respawn.richtext.facet`, and
+   `social.respawn.feed.log`, `social.respawn.feed.like`,
+   `social.respawn.feed.comment`, and `social.respawn.feed.replygate`, plus what
+   they reference: `social.respawn.defs`, `social.respawn.richtext.facet`, and
    `com.atproto.repo.strongRef`. Adding a record lexicon kicks off a backfill
    job; watch the per-collection counts on the dashboard.
-2. **Query lexicon** — upload `social.respawn.feed.getActivity`, then attach
-   `getActivity.lua` to it as `xrpc.query:social.respawn.feed.getActivity`. The
-   script isn't optional: without one, HappyView falls back to its default list
-   query, which needs a `target_collection` this lexicon doesn't have, and every
-   request fails with `has no target_collection configured for list queries`.
+2. **Query lexicons** — upload `social.respawn.feed.getActivity` and
+   `social.respawn.feed.getComments`, then attach each script to its lexicon:
+   `getActivity.lua` as `xrpc.query:social.respawn.feed.getActivity` and
+   `getComments.lua` as `xrpc.query:social.respawn.feed.getComments`. The
+   scripts aren't optional: without one, HappyView falls back to its default
+   list query, which needs a `target_collection` these lexicons don't have, and
+   every request fails with `has no target_collection configured for list queries`.
 
 If you are upgrading an appview that still serves `social.respawn.feed.getTimeline`,
 delete that lexicon after `getActivity` is up: nothing calls it any more.
@@ -108,6 +117,7 @@ Smoke test (no auth header, deliberately):
 
 ```sh
 curl "$HAPPYVIEW_URL/xrpc/social.respawn.feed.getActivity?actor=did:plc:…&filter=all&limit=5"
+curl "$HAPPYVIEW_URL/xrpc/social.respawn.feed.getComments?subject=at://did:plc:…/social.respawn.feed.log/…"
 ```
 
 ## Local development
@@ -199,17 +209,22 @@ top. So `getActivity.lua` uses `db.raw`:
 1. Resolve the filter to a set of author DIDs — `actor` alone, their follows
    (capped at 500), both, or none — and a subject predicate for the filters that
    include incoming activity.
-2. One query over all four collections, `WHERE` the author set `OR` the
-   subject predicates (follows of `actor`, likes of `actor`'s logs), minus likes
-   of anything but a log and likes of your own log. Ordered by the record's
+2. One query over all five collections, `WHERE` the author set `OR` the
+   subject predicates (follows of `actor`, likes of and comments on `actor`'s
+   logs), minus likes and comments of anything but a log and ones on your own
+   log. Ordered by the record's
    `createdAt` descending, `uri` breaking ties. A row matching several clauses
    is still one row, so no dedupe is needed.
 3. Fetch `limit + 1` rows; if the extra row exists, return a cursor of
    `<createdAt>::<uri>` and resume with a keyset comparison on the next call.
-4. Fetch the logs the page's likes point at in one query (a like whose log is
-   gone drops out), then number every log on the page — its 1-based position
-   among the author's logs of that game by `createdAt`, the same numbering as
-   the `/[handle]/game/[slug]/[n]/` route.
+4. Fetch the logs the page's likes and comments point at in one query (one
+   whose log is gone drops out), then number every log on the page — its
+   1-based position among the author's logs of that game by `createdAt`, the
+   same numbering as the `/[handle]/game/[slug]/[n]/` route — and count its
+   visible comments.
+5. Drop comments the log's replygate hides or disallows (see below). This
+   happens after the `LIMIT`, so a page can come back short; the cursor still
+   moves on.
 
 `following` short-circuits to an empty feed when the actor follows nobody;
 `all` does not, since their own and incoming activity still apply.
@@ -218,3 +233,33 @@ Adding a new event type to the feed means adding its collection to the
 `collection IN (…)` list, mapping its record fields to a `#feedItem`, and — if
 it names a subject — widening the incoming clause, where each subject test is
 scoped to its own collection so the JSON comparisons never touch other rows.
+
+## How comment visibility works
+
+Comments live in the commenter's repo, so the log's author can't delete them.
+The author's `social.respawn.feed.replygate` record (same rkey as the log)
+decides what's shown instead, and both scripts apply it on read:
+
+| Replygate           | Visible comments                                     |
+| ------------------- | ---------------------------------------------------- |
+| none, or no `allow` | everyone's                                           |
+| `allow: []`         | the author's own only                                |
+| `allow: [rules…]`   | the author's, plus anyone matching at least one rule |
+| `hiddenComments`    | those uris are left out, whatever `allow` says       |
+
+Rules: `followerRule` (commenter follows the author), `followingRule` (author
+follows the commenter), `mentionRule` (commenter is a mention facet in the
+log's review). They're checked against the graph as indexed now, not when the
+comment was written, so unfollowing the author hides a followers-only comment.
+
+`getComments` reads every comment on the log (uri, did, `createdAt` only),
+filters, then pages in Lua and fetches full records for just that page, so
+`count` and the cursor both reflect what's visible. `includeHidden=true` returns
+hidden comments too, flagged `hidden`, for the author's own view.
+
+The visibility code is duplicated between the two scripts because HappyView
+scripts can't `require` one another. It's fenced with `KEEP IN SYNC` comments;
+change both copies together.
+
+Blocks (`social.respawn.graph.block`) aren't indexed and don't affect comments
+yet.
