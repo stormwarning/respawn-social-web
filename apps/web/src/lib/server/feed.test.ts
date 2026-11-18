@@ -96,6 +96,33 @@ describe('hydrateFeed', () => {
 		expect(resolveIds).not.toHaveBeenCalled()
 	})
 
+	it('carries a logComment quote and the appview comment count', async () => {
+		resolveIds.mockResolvedValue({ 1: result('2020-01-01T00:00:00.000Z') })
+		const commented = log(1, 'hades')
+		const feed = await hydrateFeed({
+			feed: [
+				{
+					...commented,
+					type: 'logComment',
+					uri: 'at://did:plc:me/social.respawn.feed.comment/c',
+					did: 'did:plc:me',
+					log: { ...commented.log!, commentCount: 3 },
+					comment: { uri: 'at://did:plc:me/social.respawn.feed.comment/c', text: 'Agreed.' },
+				},
+				log(1, 'hades'),
+			],
+			cursor: null,
+		})
+		expect(feed.items[0].comment).toEqual({
+			uri: 'at://did:plc:me/social.respawn.feed.comment/c',
+			text: 'Agreed.',
+		})
+		expect(feed.items[0].log?.commentCount).toBe(3)
+		// An older appview without counts reads as none, and only logComment quotes.
+		expect(feed.items[1].log?.commentCount).toBe(0)
+		expect(feed.items[1].comment).toBeNull()
+	})
+
 	it('keeps logs when the backend is down rather than emptying the feed', async () => {
 		resolveIds.mockRejectedValue(new Error('unreachable'))
 		const feed = await hydrateFeed({ feed: [log(2, 'future')], cursor: null })

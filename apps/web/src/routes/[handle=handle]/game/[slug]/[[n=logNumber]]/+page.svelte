@@ -4,6 +4,8 @@ import AvatarImage from '$lib/components/avatar-image.svelte'
 import { Icon } from '@respawn-social/icons'
 import type { ActionData, PageData } from './$types'
 import SectionHeading from '$lib/components/section-heading.svelte'
+import CommentItem from '$lib/components/comment-item.svelte'
+import type { CommentList, HydratedComment } from '$lib/server/comments'
 import LikeButton from '$lib/components/like-button.svelte'
 import RichText from '$lib/components/rich-text.svelte'
 import GrainCard from '$lib/components/grain-card.svelte'
@@ -19,6 +21,30 @@ let liked = $derived(data.viewerLiked)
 let likeForm = $state<HTMLFormElement>()
 /** Bumped per like submission, so only the latest response can revert the button. */
 let likeSeq = 0
+// Comments start from the load and change optimistically from here; navigating
+// to another log resets them.
+let comments = $derived(data.comments.comments)
+let commentCount = $derived(data.comments.count)
+let commentsCursor = $derived(data.comments.cursor)
+/** Delete, hide, and load-more failures; the comment box shows its own. */
+let commentsError = $state<string | null>(null)
+
+function removeComment(uri: string) {
+	const removed = comments.find((c) => c.uri === uri)
+	comments = comments.filter((c) => c.uri !== uri)
+	if (removed && !removed.hidden) commentCount -= 1
+}
+
+function restoreComment(comment: HydratedComment) {
+	comments = [...comments, comment].toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
+	if (!comment.hidden) commentCount += 1
+}
+
+function setHidden(uri: string, hidden: boolean) {
+	comments = comments.map((c) => (c.uri === uri ? { ...c, hidden } : c))
+	commentCount += hidden ? -1 : 1
+}
+
 /** The log whose spoilers were revealed, so navigating to another hides them again. */
 let revealedUri = $state<string | null>(null)
 
@@ -129,21 +155,78 @@ let hideReview = $derived(
 
 	{#if data.interactive}
 		<section class="comments">
-			<SectionHeading>Comments</SectionHeading>
-			{#if data.commentsClosed}
-				<p class="sub">The author has closed comments on this log.</p>
-			{:else if data.isLoggedIn}
-				{#if data.commentsLimited}
+			<SectionHeading
+				>Comments{#if commentCount > 0}&nbsp;· {commentCount}{/if}</SectionHeading
+			>
+			{#if comments.length}
+				<ol class="comment-list">
+					{#each comments as comment (comment.uri)}
+						<CommentItem
+							{comment}
+							canDelete={comment.author.did === data.viewerDid}
+							canHide={data.isSelf}
+							onremove={removeComment}
+							onrestore={restoreComment}
+							onhiddenchange={setHidden}
+							onerror={(message) => (commentsError = message)}
+						/>
+					{/each}
+				</ol>
+			{/if}
+			{#if commentsCursor}
+				<form
+					method="POST"
+					action="?/moreComments"
+					use:enhance={() => {
+						commentsError = null
+						return ({ result }) => {
+							const more = result.type === 'success' ? (result.data?.more as CommentList) : null
+							if (more) {
+								const known = new Set(comments.map((c) => c.uri))
+								comments = [...comments, ...more.comments.filter((c) => !known.has(c.uri))]
+								commentsCursor = more.cursor
+							} else {
+								commentsError = 'Could not load more comments.'
+							}
+						}
+					}}
+				>
+					<input type="hidden" name="cursor" value={commentsCursor} />
+					<button class="more" type="submit">Show more comments</button>
+				</form>
+			{/if}
+			{#if commentsError}<p class="error" role="alert">{commentsError}</p>{/if}
+
+			{#if !data.isLoggedIn}
+				<p class="sub"><a href="/login/">Log in</a> to comment.</p>
+			{:else if data.viewerCanComment}
+				{#if data.commentsLimited && !data.isSelf}
 					<p class="sub">The author has limited who can comment on this log.</p>
 				{/if}
-				<form method="POST" action="?/comment" use:enhance>
+				<form
+					method="POST"
+					action="?/comment"
+					use:enhance={() =>
+						async ({ result, update }) => {
+							const posted =
+								result.type === 'success' ? (result.data?.commented as HydratedComment) : null
+							if (posted) {
+								comments = [...comments, posted]
+								commentCount += 1
+							}
+							// Not invalidating: the appview hasn't indexed the new comment yet,
+							// so a reload would drop it from the list.
+							await update({ invalidateAll: false })
+						}}
+				>
 					<textarea name="text" rows="3" maxlength="3000" placeholder="Add a comment"></textarea>
 					{#if form?.error}<p class="error">{form.error}</p>{/if}
-					{#if form?.commented}<p class="success">Comment posted.</p>{/if}
 					<button class="button" type="submit"><span>Comment</span></button>
 				</form>
+			{:else if data.commentsClosed}
+				<p class="sub">The author has closed comments on this log.</p>
 			{:else}
-				<p class="sub"><a href="/login/">Log in</a> to comment.</p>
+				<p class="sub">The author has limited who can comment on this log.</p>
 			{/if}
 		</section>
 	{/if}
@@ -250,6 +333,29 @@ h1 {
 	display: flex;
 	flex-direction: column;
 	gap: 16px;
+}
+
+.comment-list {
+	display: flex;
+	flex-direction: column;
+	gap: 24px;
+	padding: 0;
+	margin: 0;
+	list-style: none;
+}
+
+.more {
+	padding: 0;
+	font: inherit;
+	font-size: 0.875rem;
+	color: var(--color-grey-300);
+	cursor: pointer;
+	background: none;
+	border: none;
+
+	&:hover {
+		color: var(--color-grey-050);
+	}
 }
 
 textarea {
