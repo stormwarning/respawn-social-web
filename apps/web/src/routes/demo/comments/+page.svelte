@@ -73,6 +73,8 @@ interface Scenario {
 	/** Show the threaded mock next to today's list. */
 	threaded: boolean
 	comments: DemoComment[]
+	/** `social.respawn.graph.block` records: [blocker, blocked]. */
+	blocks?: Array<[blocker: FeedActor, blocked: FeedActor]>
 }
 
 /** Fixture comments for one scenario; `n` is minutes after START, and the uri key. */
@@ -266,6 +268,36 @@ function makeScenarios(): Scenario[] {
 			]),
 		},
 		{
+			id: 'blocked',
+			title: 'Blocked commenter',
+			today:
+				'Blocks do nothing yet. The block lexicon and `block()` / `findBlock()` in `graph.ts` exist, but nothing calls them, the appview doesn’t index blocks, and every viewer sees every comment. Here Sam has blocked Jordan, and Alex (the log author) has blocked Riley; both blocks came after these comments were posted. View as Sam, Jordan, or Alex to see each side.',
+			needs: [
+				'A way to block: `block()` / `findBlock()` are unused; no profile menu or button calls them.',
+				'Appview: index `social.respawn.graph.block`, and take a `viewer` param so `getComments` can drop comments between the viewer and anyone they block or who blocks them (mutual, like Bluesky).',
+				'Decide whether Bluesky blocks (`app.bsky.graph.block`) count too; that’s where most people’s block lists already live.',
+				'Placeholders: the mock shows “someone you blocked” to the blocker and a neutral “Comment unavailable” to the blocked person. Should it name the person, or say it’s a block at all?',
+				'Log author blocks a commenter: is that per-viewer only (as mocked), or does it also stop them commenting and hide their comments for everyone, like the replygate?',
+				'Count becomes per-viewer, or stays global and disagrees with the list.',
+				'Activity feed: drop comment, like, and follow rows involving blocked accounts.',
+			],
+			threaded: true,
+			blocks: [
+				[sam, jordan],
+				[alex, riley],
+			],
+			comments: fixtures('blocked', [
+				[1, jordan, 'Honestly this review misses the point.'],
+				[2, sam, 'I don’t think it does.', { parent: uri('blocked', jordan, 1) }],
+				[3, riley, 'Agreed with Jordan.', { parent: uri('blocked', jordan, 1) }],
+				[4, jordan, 'Also the soundtrack is overrated.'],
+				[5, sam, 'Loved the review, Alex.'],
+				[6, jordan, 'Of course you did.', { parent: uri('blocked', sam, 5) }],
+				[7, riley, 'Great write-up!'],
+				[8, alex, 'Thanks!', { parent: uri('blocked', riley, 7) }],
+			]),
+		},
+		{
 			id: 'content',
 			title: 'Authors and content',
 			today:
@@ -325,6 +357,16 @@ function todayView(comments: DemoComment[]): HydratedComment[] {
 		.map(hydrated)
 }
 
+/** Whether the viewer blocks `did` or is blocked by them. Signed out, nothing is blocked. */
+function blockBetween(scenario: Scenario, did: string): 'blocking' | 'blockedBy' | null {
+	if (!viewerDid || did === viewerDid) return null
+	for (const [blocker, blocked] of scenario.blocks ?? []) {
+		if (blocker.did === viewerDid && blocked.did === did) return 'blocking'
+		if (blocked.did === viewerDid && blocker.did === did) return 'blockedBy'
+	}
+	return null
+}
+
 type Shown =
 	| { kind: 'comment'; comment: HydratedComment; badges: string[] }
 	| { kind: 'tombstone'; label: string }
@@ -342,17 +384,23 @@ interface TreeNode {
  * (deleted, hidden, cut by the gate) leaves a tombstone if anything visible
  * replies to it, and disappears otherwise.
  */
-function threadedView(comments: DemoComment[]): TreeNode[] {
-	const sorted = comments.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
+function threadedView(scenario: Scenario): TreeNode[] {
+	const sorted = scenario.comments.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
 	const byParent = new Map<string | undefined, DemoComment[]>()
 	for (const c of sorted) byParent.set(c.parent, [...(byParent.get(c.parent) ?? []), c])
 
 	function build(c: DemoComment): TreeNode | null {
 		const children = (byParent.get(c.uri) ?? []).map(build).filter((n) => n !== null)
 		const own = c.author.did === viewerDid
+		const block = blockBetween(scenario, c.author.did)
 		let shown: Shown | null
 		if (c.deleted) {
 			shown = { kind: 'tombstone', label: 'Comment deleted' }
+		} else if (block) {
+			shown = {
+				kind: 'tombstone',
+				label: block === 'blocking' ? 'Comment from someone you blocked' : 'Comment unavailable',
+			}
 		} else if (c.hidden && !isLogAuthor) {
 			shown = own
 				? { kind: 'comment', comment: hydrated(c), badges: ['Hidden by the author'] }
@@ -389,8 +437,8 @@ function capDepth(nodes: TreeNode[], depth = 1): TreeNode[] {
 	])
 }
 
-function update(scenario: Scenario, uri: string, change: Partial<DemoComment>) {
-	const comment = scenario.comments.find((c) => c.uri === uri)
+function update(scenario: Scenario, commentUri: string, change: Partial<DemoComment>) {
+	const comment = scenario.comments.find((c) => c.uri === commentUri)
 	if (comment) Object.assign(comment, change)
 }
 
@@ -414,9 +462,9 @@ function reset() {
 		{comment}
 		canDelete={viewerDid !== null && comment.author.did === viewerDid}
 		canHide={isLogAuthor}
-		onremove={(uri) => update(scenario, uri, { deleted: true })}
+		onremove={(removed) => update(scenario, removed, { deleted: true })}
 		onrestore={(c) => update(scenario, c.uri, { deleted: false })}
-		onhiddenchange={(uri, hidden) => update(scenario, uri, { hidden })}
+		onhiddenchange={(changed, hidden) => update(scenario, changed, { hidden })}
 		onerror={(message) => (lastError = message)}
 	/>
 {/snippet}
@@ -484,12 +532,20 @@ function reset() {
 				<li>Does a stricter replygate (or closing comments) apply to comments already posted?</li>
 				<li>Does the commenter see their own hidden or cut comment, and is it labelled?</li>
 				<li>Reply depth cap, and whether the count includes replies.</li>
+				<li>
+					Blocks: mutual or one-way, Bluesky blocks too, and does the log author’s block act like
+					the replygate?
+				</li>
 			</ul>
 			<h3>Appview (<code>getComments.lua</code>)</h3>
 			<ul>
 				<li>Tombstones for missing parents that still have visible replies.</li>
 				<li>Thread-aware visibility and pagination (page by top-level comment).</li>
 				<li>A <code>viewer</code> param, for anything shown only to the commenter.</li>
+				<li>
+					Index <code>social.respawn.graph.block</code>; filter comments by blocks with that
+					<code>viewer</code>.
+				</li>
 			</ul>
 			<h3>Web</h3>
 			<ul>
@@ -500,6 +556,7 @@ function reset() {
 					comments.
 				</li>
 				<li>“Replied to your comment” activity for the parent commenter.</li>
+				<li>Block button (profile) wired to the unused <code>block()</code> helper.</li>
 			</ul>
 		</div>
 	</section>
@@ -529,9 +586,9 @@ function reset() {
 				{#if scenario.threaded}
 					<div class="frame mock">
 						<h3 class="column-label">Threaded (mock)</h3>
-						{#if threadedView(scenario.comments).length}
+						{#if threadedView(scenario).length}
 							<ol class="comment-list">
-								{@render thread(scenario, threadedView(scenario.comments))}
+								{@render thread(scenario, threadedView(scenario))}
 							</ol>
 						{:else}
 							<p class="copy sm secondary">No comments.</p>
