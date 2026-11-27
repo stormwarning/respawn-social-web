@@ -1,4 +1,5 @@
 <script lang="ts">
+import AvatarImage from '$lib/components/avatar-image.svelte'
 import CommentItem from '$lib/components/comment-item.svelte'
 import type { HydratedComment } from '$lib/server/comments'
 import type { FeedActor } from '$lib/server/feed'
@@ -7,8 +8,8 @@ const MINUTE = 60_000
 /** Fixture times count up from here, so oldest-first order matches the fixtures. */
 const START = Date.now() - 3 * 24 * 60 * MINUTE
 
-/** Indent replies this many levels, then list deeper ones flat under the last. */
-const MAX_DEPTH = 3
+const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium' })
+const dateTimeFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' })
 
 function avatar(seed: string): string {
 	return `https://api.dicebear.com/9.x/glass/svg?seed=${seed}`
@@ -27,6 +28,7 @@ const alex = actor('did:plc:alex', 'alex.bsky.social', 'Alex Rivera')
 const sam = actor('did:plc:sam', 'sam.respawn.social', 'Sam')
 const jordan = actor('did:plc:jordan', 'jordan.dev', 'Jordan')
 const riley = actor('did:plc:riley', 'riley.bsky.social', 'Riley')
+const casey = actor('did:plc:casey', 'casey.bsky.social', 'Casey')
 const noAvatar = actor('did:plc:noavatar', 'quiet.bsky.social', 'Quiet Player', null)
 const handleOnly = actor('did:plc:handleonly', 'handle-only.bsky.social', null)
 const didOnly = actor('did:plc:7f3kq2xw9vmz4bnh6d1c', null, null)
@@ -59,36 +61,45 @@ interface DemoComment {
 	deleted?: boolean
 	/** Listed in the log author's replygate `hiddenComments`. */
 	hidden?: boolean
-	/** The replygate's `allow` rules (changed after posting) leave this commenter out. */
-	disallowed?: boolean
+	/** When the commenter last edited it; would be a new `updatedAt` on the record. */
+	editedAt?: string
+	likes?: number
+	/**
+	 * The commenter falls outside the replygate's current `allow` rules, which
+	 * were tightened at some point: before or after this comment was posted.
+	 */
+	outsideGate?: 'posted-before-change' | 'posted-after-change'
 }
 
 interface Scenario {
 	id: string
 	title: string
+	/** The decided rule this scenario shows. */
+	rule: string
 	/** What the code does with this today. */
 	today: string
-	/** What it would take to handle it. Empty when today is fine. */
+	/** What it would take to get from today to the rule. */
 	needs: string[]
-	/** Show the threaded mock next to today's list. */
-	threaded: boolean
 	comments: DemoComment[]
 	/** `social.respawn.graph.block` records: [blocker, blocked]. */
 	blocks?: Array<[blocker: FeedActor, blocked: FeedActor]>
 }
 
-/** Fixture comments for one scenario; `n` is minutes after START, and the uri key. */
-function fixtures(
-	scenario: string,
-	rows: Array<[n: number, author: FeedActor, text: string, extra?: Partial<DemoComment>]>,
-): DemoComment[] {
+type FixtureRow = [n: number, author: FeedActor, text: string, extra?: Partial<DemoComment>]
+
+/** Fixture comments for one scenario; `n` orders them in time, and keys the uri. */
+function fixtures(scenario: string, rows: FixtureRow[]): DemoComment[] {
 	return rows.map(([n, author, text, extra]) => ({
 		uri: uri(scenario, author, n),
 		author,
 		text,
-		createdAt: new Date(START + n * 17 * MINUTE).toISOString(),
+		createdAt: at(n),
 		...extra,
 	}))
+}
+
+function at(n: number): string {
+	return new Date(START + n * 97 * MINUTE).toISOString()
 }
 
 function uri(scenario: string, author: FeedActor, n: number): string {
@@ -99,13 +110,11 @@ function makeScenarios(): Scenario[] {
 	return [
 		{
 			id: 'flat',
-			title: 'Flat comments',
+			title: 'Comments',
+			rule: 'Flat list, oldest first. Anyone signed in can reply to or like a comment; the commenter can edit or delete it; the log author can hide it.',
 			today:
-				'Works. Oldest first; the commenter gets Delete, the log author gets Hide on every comment.',
-			needs: [
-				'The log author’s own comments look like anyone else’s; an “Author” badge would help.',
-			],
-			threaded: true,
+				'Listing, Delete, and Hide work. There’s no Reply, Like, or Edit yet — the dashed row under each comment is a mock.',
+			needs: ['Reply, Like, and Edit actions on `CommentItem`.'],
 			comments: fixtures('flat', [
 				[1, sam, 'The second act is where it really clicked for me.'],
 				[2, jordan, 'Same, I almost bounced off the first few hours.'],
@@ -114,199 +123,157 @@ function makeScenarios(): Scenario[] {
 		},
 		{
 			id: 'replies',
-			title: 'Nested replies',
+			title: 'Replies',
+			rule: 'Replies stay in the flat list, in time order, with a “Replying to” line. In activity they read “…replied to a comment on…”.',
 			today:
-				'No way to reply: the comment form never sends `parent`, and `HydratedComment` drops it even though the appview returns the whole record. Were replies written by another client, they’d render flat, interleaved by time, with nothing saying what they answer.',
+				'No way to reply: the form never sends `parent`, and `HydratedComment` drops it even though the appview returns the whole record. Replies written by another client already show in the right place — flat, by time — just with no context line.',
 			needs: [
-				'Keep `parent` (uri + cid) on `HydratedComment`, and build the tree on the page.',
-				'Reply button + form that posts a `parent` strongRef; the action should check the parent is on the same subject.',
-				'Pagination is a flat oldest-first cursor, so a page can split a thread. Page by top-level comment and fetch replies with it, or load all and page client-side.',
-				'Optimistic insert needs to place a new reply under its parent, not at the end.',
-				'Activity: a reply should reach the parent commenter (“replied to your comment”), not just the log author.',
-				'Count: does “Comments · N” include replies? (It does today, implicitly.)',
+				'Keep `parent` on `HydratedComment`, and resolve it against the loaded comments for the context line. A parent on an earlier page needs its author looked up.',
+				'Reply button that fills the comment box with a `parent` strongRef; the action checks the parent is on the same subject.',
+				'Flat order means today’s pagination and optimistic append keep working as they are.',
+				'`getActivity`: a “replied to a comment on” event for replies, alongside today’s “commented on”.',
 			],
-			threaded: true,
 			comments: fixtures('replies', [
 				[1, sam, 'Did anyone else get stuck on the observatory puzzle?'],
 				[2, jordan, 'Yes! Try going back after the next loop.', { parent: uri('replies', sam, 1) }],
 				[3, riley, 'Loved the soundtrack on this one.'],
 				[4, sam, 'Oh that worked, thank you.', { parent: uri('replies', jordan, 2) }],
 				[5, alex, 'That puzzle took me ages too.', { parent: uri('replies', sam, 1) }],
-				[6, jordan, 'Agreed, the banjo track especially.', { parent: uri('replies', riley, 3) }],
 			]),
 		},
 		{
-			id: 'deep',
-			title: 'Deep thread',
-			today: 'Flat, so depth never comes up — but the back-and-forth reads as unrelated comments.',
-			needs: [
-				`Pick a depth cap. The mock indents ${MAX_DEPTH} levels, then lists deeper replies flat with a “Replying to” line.`,
-				'Mobile width: each indent costs ~36px; three levels is about the limit at 375px.',
-			],
-			threaded: true,
-			comments: fixtures(
-				'deep',
-				[sam, jordan, sam, jordan, sam, jordan].map(
-					(who, i): Parameters<typeof fixtures>[1][number] => [
-						i + 1,
-						who,
-						[
-							'The ending was perfect.',
-							'Perfect? It left so much unanswered.',
-							'That’s what made it perfect.',
-							'I can see that, but I wanted more on the Nomai.',
-							'Fair. Have you played the DLC?',
-							'Not yet — no spoilers!',
-						][i],
-						i ? { parent: uri('deep', i % 2 ? sam : jordan, i) } : {},
-					],
-				),
-			),
-		},
-		{
-			id: 'deleted-with-replies',
-			title: 'Deleted by the commenter, with replies',
+			id: 'edited',
+			title: 'Edited',
+			rule: 'An edited comment keeps its place (by original post date) and shows “edited”, with the edit date in a tooltip.',
 			today:
-				'The record is gone from the commenter’s repo, so the appview drops it. Its replies stay, now answering a comment nobody can see.',
+				'There’s no edit. An edit from another client would swap the text silently: records have no edit time to show.',
 			needs: [
-				'The appview only has rows for live records, so a tombstone has to come from the replies’ dangling `parent` refs: emit a placeholder view for any parent uri that’s missing.',
-				'Lexicon: a `deletedComment` view (uri only) in `getComments` output.',
-				'Tombstones don’t count toward “Comments · N”, and can’t be hidden or deleted.',
-				'Delete confirm could warn “Replies will stay” when there are any.',
+				'Lexicon: `updatedAt` on `social.respawn.feed.comment`, set on edit.',
+				'Edit UI that `putRecord`s the comment, keeping `createdAt`, `subject`, and `parent`.',
+				'An edit changes the CID, so replies’ `parent` and likes’ `subject` strongRefs go stale. Match both by URI only.',
+				'Hidden stays hidden: `hiddenComments` is by URI.',
 			],
-			threaded: true,
-			comments: fixtures('deleted-with-replies', [
-				[1, sam, 'Hot take: the DLC is better than the base game.', { deleted: true }],
-				[
-					2,
-					jordan,
-					'Strongly disagree, but I see why.',
-					{ parent: uri('deleted-with-replies', sam, 1) },
-				],
-				[3, alex, 'I’m with Sam here.', { parent: uri('deleted-with-replies', sam, 1) }],
-				[4, riley, 'Unrelated, but what platform did you play on?'],
+			comments: fixtures('edited', [
+				[1, sam, 'The ending was perfect. (Edit: the DLC ending, I mean.)', { editedAt: at(1.4) }],
+				[2, jordan, 'Agreed — the DLC ending is the real one.', { parent: uri('edited', sam, 1) }],
+				[3, riley, 'Not edited.'],
 			]),
 		},
 		{
-			id: 'deleted-leaf',
-			title: 'Deleted by the commenter, no replies',
-			today: 'Works: it’s gone for everyone, with no trace. Try deleting one as Sam or Jordan.',
-			needs: [],
-			threaded: false,
-			comments: fixtures('deleted-leaf', [
-				[1, sam, 'First!', { deleted: true }],
-				[2, jordan, 'Great review, thanks for writing it up.'],
-				[3, sam, 'Sorry, posted too soon — great review.'],
+			id: 'liked',
+			title: 'Liked',
+			rule: 'Comments can be liked. Likes on comments never show in the activity feed.',
+			today:
+				'The like lexicon already allows a comment subject, but nothing writes, counts, or shows comment likes. `getActivity` already leaves out likes of anything but a log.',
+			needs: [
+				'Like button on comments (the small `LikeButton`).',
+				'Appview: like counts and the viewer’s own like per comment in `getComments`. Likes aren’t indexed yet; the web app scans the viewer’s own repo.',
+			],
+			comments: fixtures('liked', [
+				[1, sam, 'No likes yet.'],
+				[2, jordan, 'One like.', { likes: 1 }],
+				[3, riley, 'A popular take.', { likes: 12 }],
+			]),
+		},
+		{
+			id: 'deleted',
+			title: 'Deleted by the commenter',
+			rule: 'A deleted comment just vanishes. Replies to it say “Replying to a deleted comment”.',
+			today:
+				'The record is gone from the commenter’s repo, so the appview drops it, and its replies show with nothing to say what they answered.',
+			needs: [
+				'A reply whose `parent` isn’t in the results is “a deleted comment” — no tombstones needed. Except: a parent on an earlier page, or one removed by a block, isn’t deleted; the appview has to say which.',
+			],
+			comments: fixtures('deleted', [
+				[1, sam, 'Hot take: the DLC is better than the base game.', { deleted: true }],
+				[2, jordan, 'Strongly disagree, but I see why.', { parent: uri('deleted', sam, 1) }],
+				[3, riley, 'Unrelated, but what platform did you play on?'],
+				[4, sam, 'First!', { deleted: true }],
+				[5, alex, 'I’m with Sam here.', { parent: uri('deleted', sam, 1) }],
 			]),
 		},
 		{
 			id: 'hidden',
 			title: 'Hidden by the log author',
+			rule: 'Everyone else sees “The author has removed this comment.”, with the name and time still there. The commenter sees it as normal. Replies are unaffected. Not counted.',
 			today:
-				'The author sees it dimmed with “Hidden” and Unhide; everyone else, the commenter included, sees nothing. `count` excludes it.',
+				'The author sees it dimmed with “Hidden” and Unhide; everyone else, the commenter included, sees nothing, so replies to it lose their context.',
 			needs: [
-				'The commenter can’t tell their comment was hidden. Show it to them (“Hidden by the author”)? The appview has no viewer param yet, so it can’t.',
-				'Hiding stops at 50 per log (replygate cap); the error is there but nothing warns before it.',
+				'Appview: return hidden comments to everyone, flagged, with the text only for the commenter and the log author. That needs a `viewer` param.',
+				'A placeholder row with name and time.',
+				'`count` already leaves hidden comments out.',
 			],
-			threaded: true,
 			comments: fixtures('hidden', [
 				[1, sam, 'Nice review.'],
 				[2, jordan, 'This game is overrated and so is your review.', { hidden: true }],
-				[3, riley, 'Adding this to my backlog.'],
+				[3, sam, 'Rude.', { parent: uri('hidden', jordan, 2) }],
+				[4, riley, 'Adding this to my backlog.'],
 			]),
 		},
 		{
-			id: 'hidden-with-replies',
-			title: 'Hidden by the log author, with replies',
+			id: 'author-blocks',
+			title: 'Log author blocks a commenter',
+			rule: 'Alex has blocked Casey. Casey’s comments are removed entirely, for everyone. Replies to them say “Replying to a removed comment”.',
 			today:
-				'Hiding is per-uri, so the replies stay visible to everyone else, answering a comment they can’t see.',
+				'Blocks do nothing: nothing calls `block()`, the appview doesn’t index blocks, and Casey’s comments show to everyone.',
 			needs: [
-				'Decide: tombstone (“Hidden by the author”) and keep replies — as mocked — or hide the whole branch.',
-				'Hiding the branch implicitly keeps the 50-uri cap from filling up with replies.',
-				'Either way the appview needs the tree to apply it: `hidden` today is checked per comment.',
+				'Block button (profile), wired to `block()` / `findBlock()` in `graph.ts`.',
+				'Appview: index `social.respawn.graph.block` (Respawn blocks only) and drop comments by anyone the log author blocks, from the list and the count.',
+				'The comment action refuses someone the log author has blocked.',
+				'Visibility is worked out on read, so unblocking brings the comments back.',
 			],
-			threaded: true,
-			comments: fixtures('hidden-with-replies', [
-				[1, jordan, 'Spoiler: the ending is all a dream.', { hidden: true }],
-				[2, sam, 'Wow, thanks for ruining it.', { parent: uri('hidden-with-replies', jordan, 1) }],
-				[3, riley, 'Please mark spoilers!', { parent: uri('hidden-with-replies', jordan, 1) }],
-				[4, sam, 'Anyway, great review Alex.'],
+			blocks: [[alex, casey]],
+			comments: fixtures('author-blocks', [
+				[1, casey, 'You clearly didn’t finish it.'],
+				[2, sam, 'They did, it says so right there.', { parent: uri('author-blocks', casey, 1) }],
+				[3, casey, 'Whatever.', { parent: uri('author-blocks', sam, 2) }],
+				[4, riley, 'Great write-up!'],
 			]),
 		},
 		{
-			id: 'hidden-reply',
-			title: 'Hidden reply',
-			today: 'Today it’s just one hidden comment among the rest.',
-			needs: ['Nothing beyond threading — the parent stays, the hidden reply drops out.'],
-			threaded: true,
-			comments: fixtures('hidden-reply', [
-				[1, sam, 'What difficulty did you play on?'],
-				[
-					2,
-					jordan,
-					'Only babies play on easy.',
-					{ parent: uri('hidden-reply', sam, 1), hidden: true },
-				],
-				[3, alex, 'Normal! It felt right.', { parent: uri('hidden-reply', sam, 1) }],
-			]),
-		},
-		{
-			id: 'disallowed',
-			title: 'Commenter no longer allowed',
-			today:
-				'Alex switched comments to followers-only after Jordan (not a follower) commented. The rules apply on read, so Jordan’s comment vanishes for everyone — Jordan and Alex included — with no explanation, and Sam’s reply to it is left hanging. Closing comments (`allow: []`) does this to every comment but the author’s.',
+			id: 'viewer-blocks',
+			title: 'Viewer blocks a commenter',
+			rule: 'Sam has blocked Jordan. Blocks work both ways: Sam sees “You have blocked this user.” in place of Jordan’s comments, and Jordan sees a placeholder in place of Sam’s. Replies to them say “Replying to a blocked user”. Neither can reply to or like the other. View as Sam, then Jordan.',
+			today: 'Blocks do nothing; both see each other’s comments, with Reply and Like.',
 			needs: [
-				'Decide whether a gate applies to comments already posted. If it shouldn’t, the appview needs to compare each comment’s `createdAt` with the replygate’s.',
-				'If it should: the author probably wants to see what got cut (with a label), and the commenter should see their own.',
-				'Same tombstone question as hiding, for replies to a cut comment.',
+				'Appview `viewer` param: blocks between the viewer and each commenter, both directions.',
+				'Placeholder rows; no Reply or Like between blocked people, enforced in the actions too.',
+				'Count: a comment you can’t see is still counted (open).',
 			],
-			threaded: true,
-			comments: fixtures('disallowed', [
-				[1, sam, 'Can’t wait to try this.'],
-				[2, jordan, 'Is it worth full price?', { disallowed: true }],
-				[3, sam, 'Wait for a sale, honestly.', { parent: uri('disallowed', jordan, 2) }],
-			]),
-		},
-		{
-			id: 'blocked',
-			title: 'Blocked commenter',
-			today:
-				'Blocks do nothing yet. The block lexicon and `block()` / `findBlock()` in `graph.ts` exist, but nothing calls them, the appview doesn’t index blocks, and every viewer sees every comment. Here Sam has blocked Jordan, and Alex (the log author) has blocked Riley; both blocks came after these comments were posted. View as Sam, Jordan, or Alex to see each side.',
-			needs: [
-				'A way to block: `block()` / `findBlock()` are unused; no profile menu or button calls them.',
-				'Appview: index `social.respawn.graph.block`, and take a `viewer` param so `getComments` can drop comments between the viewer and anyone they block or who blocks them (mutual, like Bluesky).',
-				'Decide whether Bluesky blocks (`app.bsky.graph.block`) count too; that’s where most people’s block lists already live.',
-				'Placeholders: the mock shows “someone you blocked” to the blocker and a neutral “Comment unavailable” to the blocked person. Should it name the person, or say it’s a block at all?',
-				'Log author blocks a commenter: is that per-viewer only (as mocked), or does it also stop them commenting and hide their comments for everyone, like the replygate?',
-				'Count becomes per-viewer, or stays global and disagrees with the list.',
-				'Activity feed: drop comment, like, and follow rows involving blocked accounts.',
-			],
-			threaded: true,
-			blocks: [
-				[sam, jordan],
-				[alex, riley],
-			],
-			comments: fixtures('blocked', [
+			blocks: [[sam, jordan]],
+			comments: fixtures('viewer-blocks', [
 				[1, jordan, 'Honestly this review misses the point.'],
-				[2, sam, 'I don’t think it does.', { parent: uri('blocked', jordan, 1) }],
-				[3, riley, 'Agreed with Jordan.', { parent: uri('blocked', jordan, 1) }],
-				[4, jordan, 'Also the soundtrack is overrated.'],
-				[5, sam, 'Loved the review, Alex.'],
-				[6, jordan, 'Of course you did.', { parent: uri('blocked', sam, 5) }],
-				[7, riley, 'Great write-up!'],
-				[8, alex, 'Thanks!', { parent: uri('blocked', riley, 7) }],
+				[2, riley, 'Agreed with Jordan.', { parent: uri('viewer-blocks', jordan, 1) }],
+				[3, sam, 'Loved the review, Alex.'],
+				[4, jordan, 'Of course you did.', { parent: uri('viewer-blocks', sam, 3) }],
+				[5, riley, 'Also, what difficulty did you play on?'],
+			]),
+		},
+		{
+			id: 'gate',
+			title: 'Reply gate tightened later',
+			rule: 'Alex switched comments to followers-only. Jordan (not a follower) commented before the change, so it stays. Riley (not a follower) commented after, from another client, so it’s dropped.',
+			today:
+				'Rules apply on read, so both Jordan’s and Riley’s comments vanish for everyone, and Sam’s reply loses its context.',
+			needs: [
+				'A comment’s `createdAt` is set by the client and can be backdated, so compare HappyView’s index time instead.',
+				'Hiding a comment rewrites the replygate (and `setCommentHidden` keeps its `createdAt`), so the gate needs its own time for `allow` changes, e.g. `allowUpdatedAt`.',
+				'`mayComment` and the appview rules stay as they are for new comments.',
+			],
+			comments: fixtures('gate', [
+				[1, sam, 'Can’t wait to try this.'],
+				[2, jordan, 'Is it worth full price?', { outsideGate: 'posted-before-change' }],
+				[3, sam, 'Wait for a sale, honestly.', { parent: uri('gate', jordan, 2) }],
+				[4, riley, 'Sneaking in after the change.', { outsideGate: 'posted-after-change' }],
 			]),
 		},
 		{
 			id: 'content',
 			title: 'Authors and content',
+			rule: 'Name falls back to handle, then DID. Text keeps line breaks and wraps long words.',
 			today:
-				'Name falls back to handle, then DID. Text keeps line breaks and wraps long words. Mentions and links render as plain text: comments carry `facets` but `HydratedComment` drops them and the box is a plain textarea.',
-			needs: [
-				'Rich text for comments: mentions and links (facets), probably through RichText.',
-				'A commenter whose account is gone or deactivated: the record lingers until the appview hears about it; decide whether to show it.',
-			],
-			threaded: false,
+				'Works, except mentions and links render as plain text: comments carry `facets`, but `HydratedComment` drops them and the box is a plain textarea.',
+			needs: ['Rich text in comments: mentions and links (facets), probably through RichText.'],
 			comments: fixtures('content', [
 				[1, noAvatar, 'No avatar on this profile.'],
 				[2, handleOnly, 'No display name, so the handle shows.'],
@@ -317,11 +284,6 @@ function makeScenarios(): Scenario[] {
 					6,
 					jordan,
 					'@sam.respawn.social you should read this https://example.com/a/really/long/link/that/should/wrap/without/breaking/the/layout/of/the/page',
-				],
-				[
-					7,
-					riley,
-					'I bounced off it twice before it clicked, and the moment it did I could not put it down — the way every run feeds the story is something I have not seen anywhere else. I keep thinking about the ending weeks later, and I already want to start over, which almost never happens to me with a game this long. Thanks for writing this up; it put words to a lot of what I felt.',
 				],
 			]),
 		},
@@ -338,103 +300,137 @@ function nameOf(person: FeedActor): string {
 	return person.displayName ?? person.handle ?? person.did
 }
 
-function hydrated(comment: DemoComment): HydratedComment {
+function hydrated(comment: DemoComment, hidden: boolean): HydratedComment {
 	return {
 		uri: comment.uri,
 		cid: 'demo',
 		author: comment.author,
 		text: comment.text,
 		createdAt: comment.createdAt,
-		hidden: Boolean(comment.hidden),
+		hidden,
 	}
 }
 
-/** Today's rules (`getComments.lua`): flat, oldest first, hidden only for the log author. */
-function todayView(comments: DemoComment[]): HydratedComment[] {
-	return comments
-		.filter((c) => !c.deleted && !c.disallowed && (!c.hidden || isLogAuthor))
-		.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
-		.map(hydrated)
+function byTime(a: DemoComment, b: DemoComment): number {
+	return a.createdAt.localeCompare(b.createdAt)
 }
 
-/** Whether the viewer blocks `did` or is blocked by them. Signed out, nothing is blocked. */
-function blockBetween(scenario: Scenario, did: string): 'blocking' | 'blockedBy' | null {
-	if (!viewerDid || did === viewerDid) return null
-	for (const [blocker, blocked] of scenario.blocks ?? []) {
-		if (blocker.did === viewerDid && blocked.did === did) return 'blocking'
-		if (blocked.did === viewerDid && blocker.did === did) return 'blockedBy'
+/** Today's rules (`getComments.lua`): blocks ignored, the gate applied to every comment. */
+function todayView(scenario: Scenario): HydratedComment[] {
+	return scenario.comments
+		.filter((c) => !c.deleted && !c.outsideGate && (!c.hidden || isLogAuthor))
+		.toSorted(byTime)
+		.map((c) => hydrated(c, Boolean(c.hidden)))
+}
+
+/** How one comment comes out for the current viewer, under the decided rules. */
+type Fate =
+	| 'shown'
+	/** Gone, and replies say why. */
+	| 'deleted'
+	| 'removed'
+	/** A placeholder row. */
+	| 'hidden'
+	| 'blocking'
+	| 'blocked-by'
+
+function fateOf(scenario: Scenario, c: DemoComment): Fate {
+	if (c.deleted) return 'deleted'
+	const blocks = scenario.blocks ?? []
+	const blocked = (blocker: string | null, subject: string) =>
+		blocks.some(([a, b]) => a.did === blocker && b.did === subject)
+	if (blocked(logAuthor.did, c.author.did)) return 'removed'
+	if (c.outsideGate === 'posted-after-change' && c.author.did !== logAuthor.did) return 'removed'
+	if (viewerDid && blocked(viewerDid, c.author.did)) return 'blocking'
+	if (viewerDid && blocked(c.author.did, viewerDid)) return 'blocked-by'
+	if (c.hidden && !isLogAuthor && c.author.did !== viewerDid) return 'hidden'
+	return 'shown'
+}
+
+const CONTEXT: Record<Exclude<Fate, 'shown' | 'hidden'>, string> = {
+	deleted: 'Replying to a deleted comment',
+	removed: 'Replying to a removed comment',
+	blocking: 'Replying to a blocked user',
+	// Not decided; the blocked person's side of the line above.
+	'blocked-by': 'Replying to an unavailable comment',
+}
+
+const PLACEHOLDER = {
+	hidden: 'The author has removed this comment.',
+	blocking: 'You have blocked this user.',
+	// Not decided.
+	'blocked-by': 'This comment is unavailable.',
+} as const
+
+type Row =
+	| {
+			kind: 'comment'
+			uri: string
+			comment: HydratedComment
+			context: string | null
+			editedAt: string | null
+			likes: number
+	  }
+	| {
+			kind: 'placeholder'
+			uri: string
+			/** Hidden comments keep their name and time; blocked ones don't. */
+			author: FeedActor | null
+			createdAt: string
+			text: string
+			context: string | null
+	  }
+
+/** The decided rules, as a flat list of rows for the current viewer. */
+function proposedView(scenario: Scenario): Row[] {
+	const byUri = new Map(scenario.comments.map((c) => [c.uri, c]))
+
+	function contextFor(c: DemoComment): string | null {
+		if (!c.parent) return null
+		const parent = byUri.get(c.parent)
+		if (!parent) return CONTEXT.deleted
+		const fate = fateOf(scenario, parent)
+		return fate === 'shown' || fate === 'hidden'
+			? `Replying to ${nameOf(parent.author)}`
+			: CONTEXT[fate]
 	}
-	return null
-}
 
-type Shown =
-	| { kind: 'comment'; comment: HydratedComment; badges: string[] }
-	| { kind: 'tombstone'; label: string }
-
-interface TreeNode {
-	uri: string
-	shown: Shown
-	/** Set when the depth cap lifted this reply out of its parent's indent. */
-	replyingTo: string | null
-	children: TreeNode[]
-}
-
-/**
- * A proposal, not a spec: comments nest under their parents; one that's gone
- * (deleted, hidden, cut by the gate) leaves a tombstone if anything visible
- * replies to it, and disappears otherwise.
- */
-function threadedView(scenario: Scenario): TreeNode[] {
-	const sorted = scenario.comments.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
-	const byParent = new Map<string | undefined, DemoComment[]>()
-	for (const c of sorted) byParent.set(c.parent, [...(byParent.get(c.parent) ?? []), c])
-
-	function build(c: DemoComment): TreeNode | null {
-		const children = (byParent.get(c.uri) ?? []).map(build).filter((n) => n !== null)
-		const own = c.author.did === viewerDid
-		const block = blockBetween(scenario, c.author.did)
-		let shown: Shown | null
-		if (c.deleted) {
-			shown = { kind: 'tombstone', label: 'Comment deleted' }
-		} else if (block) {
-			shown = {
-				kind: 'tombstone',
-				label: block === 'blocking' ? 'Comment from someone you blocked' : 'Comment unavailable',
+	return scenario.comments.toSorted(byTime).flatMap((c): Row[] => {
+		const fate = fateOf(scenario, c)
+		const context = contextFor(c)
+		switch (fate) {
+			case 'deleted':
+			case 'removed':
+				return []
+			case 'hidden':
+			case 'blocking':
+			case 'blocked-by':
+				return [
+					{
+						kind: 'placeholder',
+						uri: c.uri,
+						author: fate === 'hidden' ? c.author : null,
+						createdAt: c.createdAt,
+						text: PLACEHOLDER[fate],
+						context: fate === 'hidden' ? context : null,
+					},
+				]
+			case 'shown': {
+				// The commenter sees their hidden comment as normal; only the log author sees the flag.
+				const hidden = Boolean(c.hidden) && isLogAuthor
+				return [
+					{
+						kind: 'comment',
+						uri: c.uri,
+						comment: hydrated(c, hidden),
+						context,
+						editedAt: c.editedAt ?? null,
+						likes: c.likes ?? 0,
+					},
+				]
 			}
-		} else if (c.hidden && !isLogAuthor) {
-			shown = own
-				? { kind: 'comment', comment: hydrated(c), badges: ['Hidden by the author'] }
-				: { kind: 'tombstone', label: 'Hidden by the author' }
-		} else if (c.disallowed && !own && !isLogAuthor) {
-			shown = { kind: 'tombstone', label: 'Not shown' }
-		} else {
-			const badges: string[] = []
-			if (c.author.did === logAuthor.did) badges.push('Author')
-			if (c.disallowed) badges.push(own ? 'Only you can see this' : 'Outside your comment rules')
-			shown = { kind: 'comment', comment: hydrated(c), badges }
 		}
-		if (shown.kind === 'tombstone' && !children.length) return null
-		return { uri: c.uri, shown, replyingTo: null, children }
-	}
-
-	return capDepth((byParent.get(undefined) ?? []).map(build).filter((n) => n !== null))
-}
-
-function shownName(node: TreeNode): string {
-	return node.shown.kind === 'comment' ? nameOf(node.shown.comment.author) : 'a removed comment'
-}
-
-function capDepth(nodes: TreeNode[], depth = 1): TreeNode[] {
-	if (depth < MAX_DEPTH) {
-		return nodes.map((n) => ({ ...n, children: capDepth(n.children, depth + 1) }))
-	}
-	return nodes.flatMap((n) => [
-		{ ...n, children: [] },
-		...capDepth(
-			n.children.map((child) => ({ ...child, replyingTo: shownName(n) })),
-			depth,
-		),
-	])
+	})
 }
 
 function update(scenario: Scenario, commentUri: string, change: Partial<DemoComment>) {
@@ -469,27 +465,44 @@ function reset() {
 	/>
 {/snippet}
 
-{#snippet thread(scenario: Scenario, nodes: TreeNode[])}
-	{#each nodes as node (node.uri)}
-		<li class="node">
-			{#if node.replyingTo}
-				<p class="mock-note">↳ Replying to {node.replyingTo}</p>
-			{/if}
-			{#if node.shown.kind === 'tombstone'}
-				<p class="tombstone">{node.shown.label}</p>
-			{:else}
-				{#if node.shown.badges.length}
-					<p class="badges">
-						{#each node.shown.badges as badge (badge)}<span class="badge">{badge}</span>{/each}
-					</p>
+{#snippet proposedRow(scenario: Scenario, row: Row)}
+	<li class="row">
+		{#if row.context || (row.kind === 'comment' && row.editedAt)}
+			<p class="mock-line">
+				{#if row.context}<span class="mock">↳ {row.context}</span>{/if}
+				{#if row.kind === 'comment' && row.editedAt}
+					<span class="mock" title="Edited {dateTimeFormat.format(new Date(row.editedAt))}"
+						>edited</span
+					>
 				{/if}
-				<ol class="comment-list">{@render item(scenario, node.shown.comment)}</ol>
+			</p>
+		{/if}
+		{#if row.kind === 'placeholder'}
+			<div class="placeholder">
+				<span class="placeholder-avatar">
+					{#if row.author}<AvatarImage image={row.author.avatarUrl} />{/if}
+				</span>
+				<div class="placeholder-body">
+					{#if row.author}
+						<p class="placeholder-meta">
+							<span>{nameOf(row.author)}</span>
+							<time datetime={row.createdAt}>{dateFormat.format(new Date(row.createdAt))}</time>
+						</p>
+					{/if}
+					<p class="placeholder-text mock">{row.text}</p>
+				</div>
+			</div>
+		{:else}
+			<ol class="comment-list">{@render item(scenario, row.comment)}</ol>
+			{#if viewerDid || row.likes}
+				<p class="mock-line actions">
+					{#if viewerDid}<span class="mock">Reply</span>{/if}
+					<span class="mock">♡ {row.likes}</span>
+					{#if viewerDid === row.comment.author.did}<span class="mock">Edit</span>{/if}
+				</p>
 			{/if}
-			{#if node.children.length}
-				<ol class="comment-list replies">{@render thread(scenario, node.children)}</ol>
-			{/if}
-		</li>
-	{/each}
+		{/if}
+	</li>
 {/snippet}
 
 <article class="page">
@@ -497,12 +510,12 @@ function reset() {
 		<h1 class="heading">Comments</h1>
 		<p class="copy secondary">
 			Comment states on one log by {nameOf(logAuthor)}. <strong>Today</strong> is the real
-			<code>CommentItem</code> list under today’s appview rules. <strong>Threaded</strong> is a mock of
-			one way to handle each state — dashed outlines mark UI that doesn’t exist yet. Hide and Delete work
-			here (nothing is written), so you can watch a state turn into another.
+			<code>CommentItem</code> list under today’s appview rules. <strong>Proposed</strong> applies the
+			decided rules — dashed outlines mark UI that doesn’t exist yet. Hide and Delete work here (nothing
+			is written), so you can watch a state turn into another. These rules carry over to comments on lists.
 		</p>
 		<nav class="toc">
-			<a href="#todo">What needs doing</a>
+			<a href="#rules">Rules</a>
 			{#each scenarios as scenario (scenario.id)}
 				<a href="#{scenario.id}">{scenario.title}</a>
 			{/each}
@@ -523,40 +536,53 @@ function reset() {
 		{#if lastError}<p class="error" role="alert">{lastError}</p>{/if}
 	</section>
 
-	<section class="demo" id="todo">
-		<h2 class="label">What needs doing</h2>
+	<section class="demo" id="rules">
+		<h2 class="label">Rules</h2>
 		<div class="todo copy sm">
-			<h3>Product decisions</h3>
+			<h3>Still open</h3>
 			<ul>
-				<li>Hidden comment with replies: tombstone and keep replies, or hide the branch?</li>
-				<li>Does a stricter replygate (or closing comments) apply to comments already posted?</li>
-				<li>Does the commenter see their own hidden or cut comment, and is it labelled?</li>
-				<li>Reply depth cap, and whether the count includes replies.</li>
+				<li>Placeholder and reply text for the blocked person’s side (mocked as “unavailable”).</li>
+				<li>What someone the log author blocked sees on that log.</li>
+				<li>Like counts on comments: shown? Does the commenter ever hear about likes?</li>
+				<li>Does the count include replies? Is it one count, or per viewer (blocks)?</li>
+				<li>Can people reply to or like a comment the author removed?</li>
+				<li>Edit time limit; can a hidden comment be edited?</li>
 				<li>
-					Blocks: mutual or one-way, Bluesky blocks too, and does the log author’s block act like
-					the replygate?
+					Do replies obey the reply gate? Can someone it later shuts out still reply under their own
+					comment?
+				</li>
+				<li>“Replied to your comment” in incoming activity, for the parent commenter?</li>
+				<li>Is the 50-per-log hidden limit (replygate lexicon) enough?</li>
+			</ul>
+			<h3>Lexicons</h3>
+			<ul>
+				<li><code>updatedAt</code> on the comment record, for the “edited” label.</li>
+				<li>
+					<code>allowUpdatedAt</code> (or similar) on the replygate, so tightening the gate can be told
+					apart from hiding a comment.
 				</li>
 			</ul>
-			<h3>Appview (<code>getComments.lua</code>)</h3>
+			<h3>Appview</h3>
 			<ul>
-				<li>Tombstones for missing parents that still have visible replies.</li>
-				<li>Thread-aware visibility and pagination (page by top-level comment).</li>
-				<li>A <code>viewer</code> param, for anything shown only to the commenter.</li>
 				<li>
-					Index <code>social.respawn.graph.block</code>; filter comments by blocks with that
-					<code>viewer</code>.
+					A <code>viewer</code> param on <code>getComments</code>, for hidden-comment text and
+					blocks.
 				</li>
+				<li>Index <code>social.respawn.graph.block</code> (Respawn blocks only).</li>
+				<li>Hidden comments returned as placeholders; the log author’s blocks removed.</li>
+				<li>Gate compared against index time, only for comments indexed after the change.</li>
+				<li>Comment like counts; “replied to a comment on” activity.</li>
+				<li>Accept list subjects, not just logs.</li>
 			</ul>
 			<h3>Web</h3>
 			<ul>
-				<li><code>parent</code> and <code>facets</code> on <code>HydratedComment</code>.</li>
-				<li>Reply button and form; the comment action takes and checks a <code>parent</code>.</li>
 				<li>
-					Tree rendering, tombstones, “Author” badge, “Replying to” past the cap, rich text in
-					comments.
+					<code>parent</code>, <code>facets</code>, <code>updatedAt</code> on
+					<code>HydratedComment</code>.
 				</li>
-				<li>“Replied to your comment” activity for the parent commenter.</li>
-				<li>Block button (profile) wired to the unused <code>block()</code> helper.</li>
+				<li>Reply, Like, Edit; context line; “edited” label; placeholder rows.</li>
+				<li>Match replies and likes by URI: edits change the CID.</li>
+				<li>Block button on profiles.</li>
 			</ul>
 		</div>
 	</section>
@@ -564,18 +590,19 @@ function reset() {
 	{#each scenarios as scenario (scenario.id)}
 		<section class="demo" id={scenario.id}>
 			<h2 class="label">{scenario.title}</h2>
-			<p class="copy sm secondary">{@render prose(scenario.today)}</p>
+			<p class="copy sm">{@render prose(scenario.rule)}</p>
+			<p class="copy sm secondary"><strong>Today:</strong> {@render prose(scenario.today)}</p>
 			{#if scenario.needs.length}
 				<ul class="needs copy sm">
 					{#each scenario.needs as need (need)}<li>{@render prose(need)}</li>{/each}
 				</ul>
 			{/if}
-			<div class={{ columns: true, single: !scenario.threaded }}>
+			<div class="columns">
 				<div class="frame">
 					<h3 class="column-label">Today</h3>
-					{#if todayView(scenario.comments).length}
+					{#if todayView(scenario).length}
 						<ol class="comment-list">
-							{#each todayView(scenario.comments) as comment (comment.uri)}
+							{#each todayView(scenario) as comment (comment.uri)}
 								{@render item(scenario, comment)}
 							{/each}
 						</ol>
@@ -583,18 +610,18 @@ function reset() {
 						<p class="copy sm secondary">No comments.</p>
 					{/if}
 				</div>
-				{#if scenario.threaded}
-					<div class="frame mock">
-						<h3 class="column-label">Threaded (mock)</h3>
-						{#if threadedView(scenario).length}
-							<ol class="comment-list">
-								{@render thread(scenario, threadedView(scenario))}
-							</ol>
-						{:else}
-							<p class="copy sm secondary">No comments.</p>
-						{/if}
-					</div>
-				{/if}
+				<div class="frame">
+					<h3 class="column-label">Proposed</h3>
+					{#if proposedView(scenario).length}
+						<ol class="comment-list">
+							{#each proposedView(scenario) as row (row.uri)}
+								{@render proposedRow(scenario, row)}
+							{/each}
+						</ol>
+					{:else}
+						<p class="copy sm secondary">No comments.</p>
+					{/if}
+				</div>
 			</div>
 		</section>
 	{/each}
@@ -712,10 +739,6 @@ function reset() {
 	@media (width < 760px) {
 		grid-template-columns: 1fr;
 	}
-
-	&.single {
-		grid-template-columns: 1fr;
-	}
 }
 
 .frame {
@@ -748,44 +771,64 @@ function reset() {
 	list-style: none;
 }
 
-.node {
+.row {
 	display: grid;
 	gap: 8px;
 }
 
-/* Lines up with the parent's text: avatar (1.5rem) + gap (12px). */
-.replies {
-	padding-block-start: 16px;
-	padding-inline-start: calc(1.5rem + 12px);
-	margin-inline-start: 0.75rem;
-	border-inline-start: 1px dashed var(--color-grey-600);
+/* Lines up with the comment text: avatar (1.5rem) + gap (12px). */
+.mock-line {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+
+	&.actions {
+		padding-inline-start: calc(1.5rem + 12px);
+	}
 }
 
-.tombstone,
-.badge,
-.mock-note {
+.mock {
+	padding: 2px 6px;
 	font-size: 0.75rem;
 	color: var(--color-grey-400);
 	border: 1px dashed var(--color-grey-500);
 	border-radius: 4px;
 }
 
-.tombstone {
-	padding: 8px 12px;
-	font-style: italic;
+.placeholder {
+	display: grid;
+	grid-template-columns: 1.5rem 1fr;
+	gap: 12px;
 }
 
-.badges {
+.placeholder-avatar {
+	inline-size: 1.5rem;
+	block-size: 1.5rem;
+}
+
+.placeholder-body {
+	display: grid;
+	gap: 10px;
+	justify-items: start;
+}
+
+.placeholder-meta {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 6px;
-	padding-inline-start: calc(1.5rem + 12px);
+	gap: 8px;
+	align-items: baseline;
+	font-size: 0.875rem;
+	color: var(--color-grey-300);
+	text-box: trim-both cap alphabetic;
+
+	time {
+		font-size: 0.75rem;
+		color: var(--color-grey-400);
+	}
 }
 
-.badge,
-.mock-note {
-	justify-self: start;
-	padding: 2px 6px;
+.placeholder-text {
+	font-style: italic;
 }
 
 code {
