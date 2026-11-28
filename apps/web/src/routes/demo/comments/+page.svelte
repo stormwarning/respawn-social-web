@@ -111,10 +111,10 @@ function makeScenarios(): Scenario[] {
 		{
 			id: 'flat',
 			title: 'Comments',
-			rule: 'Flat list, oldest first. Anyone signed in can reply to or like a comment; the commenter can edit or delete it; the log author can hide it.',
+			rule: 'Flat list, oldest first. Anyone the reply gate allows can reply to or like a comment; the commenter can delete it; the log author can hide it. The total counts every comment, replies included.',
 			today:
-				'Listing, Delete, and Hide work. There’s no Reply, Like, or Edit yet — the dashed row under each comment is a mock.',
-			needs: ['Reply, Like, and Edit actions on `CommentItem`.'],
+				'Listing, Delete, and Hide work. There’s no Reply or Like yet — the dashed row under each comment is a mock.',
+			needs: ['Reply and Like actions on `CommentItem`.'],
 			comments: fixtures('flat', [
 				[1, sam, 'The second act is where it really clicked for me.'],
 				[2, jordan, 'Same, I almost bounced off the first few hours.'],
@@ -124,14 +124,15 @@ function makeScenarios(): Scenario[] {
 		{
 			id: 'replies',
 			title: 'Replies',
-			rule: 'Replies stay in the flat list, in time order, with a “Replying to” line. In activity they read “…replied to a comment on…”.',
+			rule: 'Replies stay in the flat list, in time order, with a “Replying to” line. They follow the reply gate: anyone who can’t comment can’t reply. In the following feed they read “…replied to a comment on…”; the parent commenter gets “…replied to your comment on…” in incoming.',
 			today:
 				'No way to reply: the form never sends `parent`, and `HydratedComment` drops it even though the appview returns the whole record. Replies written by another client already show in the right place — flat, by time — just with no context line.',
 			needs: [
 				'Keep `parent` on `HydratedComment`, and resolve it against the loaded comments for the context line. A parent on an earlier page needs its author looked up.',
 				'Reply button that fills the comment box with a `parent` strongRef; the action checks the parent is on the same subject.',
 				'Flat order means today’s pagination and optimistic append keep working as they are.',
-				'`getActivity`: a “replied to a comment on” event for replies, alongside today’s “commented on”.',
+				'`getActivity`: a “replied to a comment on” event in `following`, and “replied to your comment on” in the parent commenter’s `incoming`. Today a comment only reaches the log author’s `incoming`.',
+				'The comment action applies `mayComment` to replies too.',
 			],
 			comments: fixtures('replies', [
 				[1, sam, 'Did anyone else get stuck on the observatory puzzle?'],
@@ -144,12 +145,11 @@ function makeScenarios(): Scenario[] {
 		{
 			id: 'edited',
 			title: 'Edited',
-			rule: 'An edited comment keeps its place (by original post date) and shows “edited”, with the edit date in a tooltip.',
+			rule: 'Respawn has no edit UI, but a comment lives in the commenter’s repo, so another client can still edit it, at any time. An edited comment keeps its place (by original post date) and shows “edited”, with the edit date in a tooltip.',
 			today:
-				'There’s no edit. An edit from another client would swap the text silently: records have no edit time to show.',
+				'An edit from another client swaps the text silently: records have no edit time to show.',
 			needs: [
-				'Lexicon: `updatedAt` on `social.respawn.feed.comment`, set on edit.',
-				'Edit UI that `putRecord`s the comment, keeping `createdAt`, `subject`, and `parent`.',
+				'Nothing of ours writes the comment, so an `updatedAt` field wouldn’t be set reliably. The appview has to notice the edit itself: a record update after the create, and when. Check what HappyView keeps.',
 				'An edit changes the CID, so replies’ `parent` and likes’ `subject` strongRefs go stale. Match both by URI only.',
 				'Hidden stays hidden: `hiddenComments` is by URI.',
 			],
@@ -162,12 +162,12 @@ function makeScenarios(): Scenario[] {
 		{
 			id: 'liked',
 			title: 'Liked',
-			rule: 'Comments can be liked. Likes on comments never show in the activity feed.',
+			rule: 'Comments can be liked. The commenter sees the heart and the count; everyone else sees the heart and “Like”. Likes on comments never show in activity. View as Jordan or Riley to see their counts.',
 			today:
 				'The like lexicon already allows a comment subject, but nothing writes, counts, or shows comment likes. `getActivity` already leaves out likes of anything but a log.',
 			needs: [
-				'Like button on comments (the small `LikeButton`).',
-				'Appview: like counts and the viewer’s own like per comment in `getComments`. Likes aren’t indexed yet; the web app scans the viewer’s own repo.',
+				'Like button on comments (the small `LikeButton`), with the count only for the commenter.',
+				'Appview: the viewer’s own like per comment, and the count for the commenter’s own comments. Likes aren’t indexed yet; the web app scans the viewer’s own repo.',
 			],
 			comments: fixtures('liked', [
 				[1, sam, 'No likes yet.'],
@@ -195,13 +195,13 @@ function makeScenarios(): Scenario[] {
 		{
 			id: 'hidden',
 			title: 'Hidden by the log author',
-			rule: 'Everyone else sees “The author has removed this comment.”, with the name and time still there. The commenter sees it as normal. Replies are unaffected. Not counted.',
+			rule: 'Everyone else sees “The author has removed this comment.”, with the name and time still there but not the text, and can’t like it or reply to it. The commenter sees it as normal. Existing replies are unaffected. Still counted.',
 			today:
 				'The author sees it dimmed with “Hidden” and Unhide; everyone else, the commenter included, sees nothing, so replies to it lose their context.',
 			needs: [
 				'Appview: return hidden comments to everyone, flagged, with the text only for the commenter and the log author. That needs a `viewer` param.',
-				'A placeholder row with name and time.',
-				'`count` already leaves hidden comments out.',
+				'A placeholder row with name and time, without Reply or Like; the like and comment actions refuse hidden comments too.',
+				'`count` leaves hidden comments out today; it should count them.',
 			],
 			comments: fixtures('hidden', [
 				[1, sam, 'Nice review.'],
@@ -238,7 +238,7 @@ function makeScenarios(): Scenario[] {
 			needs: [
 				'Appview `viewer` param: blocks between the viewer and each commenter, both directions.',
 				'Placeholder rows; no Reply or Like between blocked people, enforced in the actions too.',
-				'Count: a comment you can’t see is still counted (open).',
+				'Count: mocked as unchanged, so it stays the same for every viewer (open).',
 			],
 			blocks: [[sam, jordan]],
 			comments: fixtures('viewer-blocks', [
@@ -252,9 +252,9 @@ function makeScenarios(): Scenario[] {
 		{
 			id: 'gate',
 			title: 'Reply gate tightened later',
-			rule: 'Alex switched comments to followers-only. Jordan (not a follower) commented before the change, so it stays. Riley (not a follower) commented after, from another client, so it’s dropped.',
+			rule: 'Alex switched comments to followers-only. Jordan (not a follower) commented before the change, so it stays — but Jordan’s later reply, like Riley’s comment, came after, from another client, so both are dropped.',
 			today:
-				'Rules apply on read, so both Jordan’s and Riley’s comments vanish for everyone, and Sam’s reply loses its context.',
+				'Rules apply on read, so all of Jordan’s and Riley’s comments vanish for everyone, and Sam’s reply loses its context.',
 			needs: [
 				'A comment’s `createdAt` is set by the client and can be backdated, so compare HappyView’s index time instead.',
 				'Hiding a comment rewrites the replygate (and `setCommentHidden` keeps its `createdAt`), so the gate needs its own time for `allow` changes, e.g. `allowUpdatedAt`.',
@@ -265,6 +265,12 @@ function makeScenarios(): Scenario[] {
 				[2, jordan, 'Is it worth full price?', { outsideGate: 'posted-before-change' }],
 				[3, sam, 'Wait for a sale, honestly.', { parent: uri('gate', jordan, 2) }],
 				[4, riley, 'Sneaking in after the change.', { outsideGate: 'posted-after-change' }],
+				[
+					5,
+					jordan,
+					'Thanks, will do.',
+					{ parent: uri('gate', sam, 3), outsideGate: 'posted-after-change' },
+				],
 			]),
 		},
 		{
@@ -321,6 +327,23 @@ function todayView(scenario: Scenario): HydratedComment[] {
 		.filter((c) => !c.deleted && !c.outsideGate && (!c.hidden || isLogAuthor))
 		.toSorted(byTime)
 		.map((c) => hydrated(c, Boolean(c.hidden)))
+}
+
+/** Today's `count`: visible comments, hidden ones left out. */
+function todayCount(scenario: Scenario): number {
+	return scenario.comments.filter((c) => !c.deleted && !c.outsideGate && !c.hidden).length
+}
+
+/**
+ * Decided: replies and hidden comments count; deleted ones and those removed
+ * by the log author's block (or dropped by the gate) don't. Assumed: the
+ * viewer's own blocks don't change it, so it's the same for everyone.
+ */
+function proposedCount(scenario: Scenario): number {
+	return scenario.comments.filter((c) => {
+		const fate = fateOf(scenario, c)
+		return fate !== 'deleted' && fate !== 'removed'
+	}).length
 }
 
 /** How one comment comes out for the current viewer, under the decided rules. */
@@ -433,6 +456,12 @@ function proposedView(scenario: Scenario): Row[] {
 	})
 }
 
+/** Replies follow the reply gate: someone it now leaves out can't reply either. */
+function mayReply(scenario: Scenario): boolean {
+	if (!viewerDid) return false
+	return !scenario.comments.some((c) => c.author.did === viewerDid && c.outsideGate)
+}
+
 function update(scenario: Scenario, commentUri: string, change: Partial<DemoComment>) {
 	const comment = scenario.comments.find((c) => c.uri === commentUri)
 	if (comment) Object.assign(comment, change)
@@ -494,13 +523,11 @@ function reset() {
 			</div>
 		{:else}
 			<ol class="comment-list">{@render item(scenario, row.comment)}</ol>
-			{#if viewerDid || row.likes}
-				<p class="mock-line actions">
-					{#if viewerDid}<span class="mock">Reply</span>{/if}
-					<span class="mock">♡ {row.likes}</span>
-					{#if viewerDid === row.comment.author.did}<span class="mock">Edit</span>{/if}
-				</p>
-			{/if}
+			<p class="mock-line actions">
+				{#if mayReply(scenario)}<span class="mock">Reply</span>{/if}
+				<!-- Only the commenter sees the count. -->
+				<span class="mock">♡ {viewerDid === row.comment.author.did ? row.likes : 'Like'}</span>
+			</p>
 		{/if}
 	</li>
 {/snippet}
@@ -543,20 +570,22 @@ function reset() {
 			<ul>
 				<li>Placeholder and reply text for the blocked person’s side (mocked as “unavailable”).</li>
 				<li>What someone the log author blocked sees on that log.</li>
-				<li>Like counts on comments: shown? Does the commenter ever hear about likes?</li>
-				<li>Does the count include replies? Is it one count, or per viewer (blocks)?</li>
-				<li>Can people reply to or like a comment the author removed?</li>
-				<li>Edit time limit; can a hidden comment be edited?</li>
 				<li>
-					Do replies obey the reply gate? Can someone it later shuts out still reply under their own
-					comment?
+					Does the viewer’s own block change the count? Mocked as no, so the count is the same for
+					everyone.
 				</li>
-				<li>“Replied to your comment” in incoming activity, for the parent commenter?</li>
-				<li>Is the 50-per-log hidden limit (replygate lexicon) enough?</li>
+				<li>
+					Does the log author get anything in incoming for a reply on their log, or only for
+					top-level comments as today?
+				</li>
 			</ul>
 			<h3>Lexicons</h3>
 			<ul>
-				<li><code>updatedAt</code> on the comment record, for the “edited” label.</li>
+				<li>
+					Optional: raise <code>hiddenComments</code> from 50 to 300. 50 is our own choice;
+					Bluesky’s
+					<code>threadgate.hiddenReplies</code> allows 300.
+				</li>
 				<li>
 					<code>allowUpdatedAt</code> (or similar) on the replygate, so tightening the gate can be told
 					apart from hiding a comment.
@@ -569,18 +598,26 @@ function reset() {
 					blocks.
 				</li>
 				<li>Index <code>social.respawn.graph.block</code> (Respawn blocks only).</li>
-				<li>Hidden comments returned as placeholders; the log author’s blocks removed.</li>
+				<li>
+					Hidden comments returned as placeholders and counted; the log author’s blocks removed and
+					not counted.
+				</li>
 				<li>Gate compared against index time, only for comments indexed after the change.</li>
-				<li>Comment like counts; “replied to a comment on” activity.</li>
+				<li>Spot edits (a record update after the create), for the “edited” label.</li>
+				<li>
+					Comment likes (the viewer’s own, and the count for the commenter); “replied to a comment
+					on” and “replied to your comment on” activity.
+				</li>
 				<li>Accept list subjects, not just logs.</li>
 			</ul>
 			<h3>Web</h3>
 			<ul>
 				<li>
-					<code>parent</code>, <code>facets</code>, <code>updatedAt</code> on
+					<code>parent</code>, <code>facets</code>, and the edit time on
 					<code>HydratedComment</code>.
 				</li>
-				<li>Reply, Like, Edit; context line; “edited” label; placeholder rows.</li>
+				<li>Reply and Like (no Edit); context line; “edited” label; placeholder rows.</li>
+				<li>Reply and like actions refuse hidden comments, blocked people, and the reply gate.</li>
 				<li>Match replies and likes by URI: edits change the CID.</li>
 				<li>Block button on profiles.</li>
 			</ul>
@@ -599,7 +636,7 @@ function reset() {
 			{/if}
 			<div class="columns">
 				<div class="frame">
-					<h3 class="column-label">Today</h3>
+					<h3 class="column-label">Today · count {todayCount(scenario)}</h3>
 					{#if todayView(scenario).length}
 						<ol class="comment-list">
 							{#each todayView(scenario) as comment (comment.uri)}
@@ -611,7 +648,7 @@ function reset() {
 					{/if}
 				</div>
 				<div class="frame">
-					<h3 class="column-label">Proposed</h3>
+					<h3 class="column-label">Proposed · count {proposedCount(scenario)}</h3>
 					{#if proposedView(scenario).length}
 						<ol class="comment-list">
 							{#each proposedView(scenario) as row (row.uri)}
