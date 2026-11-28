@@ -124,14 +124,14 @@ function makeScenarios(): Scenario[] {
 		{
 			id: 'replies',
 			title: 'Replies',
-			rule: 'Replies stay in the flat list, in time order, with a “Replying to” line. They follow the reply gate: anyone who can’t comment can’t reply. In the following feed they read “…replied to a comment on…”; the parent commenter gets “…replied to your comment on…” in incoming.',
+			rule: 'Replies stay in the flat list, in time order, with a “Replying to” line. They follow the reply gate: anyone who can’t comment can’t reply. In the following feed they read “…replied to a comment on…”. In incoming, the parent commenter gets “…replied to your comment on…” and the log author gets “…replied to a comment on your log”.',
 			today:
 				'No way to reply: the form never sends `parent`, and `HydratedComment` drops it even though the appview returns the whole record. Replies written by another client already show in the right place — flat, by time — just with no context line.',
 			needs: [
 				'Keep `parent` on `HydratedComment`, and resolve it against the loaded comments for the context line. A parent on an earlier page needs its author looked up.',
 				'Reply button that fills the comment box with a `parent` strongRef; the action checks the parent is on the same subject.',
 				'Flat order means today’s pagination and optimistic append keep working as they are.',
-				'`getActivity`: a “replied to a comment on” event in `following`, and “replied to your comment on” in the parent commenter’s `incoming`. Today a comment only reaches the log author’s `incoming`.',
+				'`getActivity`: a “replied to a comment on” event in `following`; in `incoming`, “replied to your comment on” for the parent commenter and “replied to a comment on your log” for the log author. Today every comment, reply or not, reaches the log author’s `incoming` as “commented on”. When the parent commenter is the log author, one event should win.',
 				'The comment action applies `mayComment` to replies too.',
 			],
 			comments: fixtures('replies', [
@@ -233,12 +233,12 @@ function makeScenarios(): Scenario[] {
 		{
 			id: 'viewer-blocks',
 			title: 'Viewer blocks a commenter',
-			rule: 'Sam has blocked Jordan. Blocks work both ways: Sam sees “You have blocked this user.” in place of Jordan’s comments, and Jordan sees a placeholder in place of Sam’s. Replies to them say “Replying to a blocked user”. Neither can reply to or like the other. View as Sam, then Jordan.',
+			rule: 'Sam has blocked Jordan. Sam sees “You have blocked this user.” in place of Jordan’s comments, and replies to them say “Replying to a blocked user”. Jordan doesn’t see Sam’s comments at all, and replies to them just say “Replying to a comment”. Neither can reply to or like the other. Only the log author’s blocks change the count. View as Sam, then Jordan.',
 			today: 'Blocks do nothing; both see each other’s comments, with Reply and Like.',
 			needs: [
 				'Appview `viewer` param: blocks between the viewer and each commenter, both directions.',
 				'Placeholder rows; no Reply or Like between blocked people, enforced in the actions too.',
-				'Count: mocked as unchanged, so it stays the same for every viewer (open).',
+				'The count stays the same for every viewer, so it can be worked out once per log.',
 			],
 			blocks: [[sam, jordan]],
 			comments: fixtures('viewer-blocks', [
@@ -336,8 +336,8 @@ function todayCount(scenario: Scenario): number {
 
 /**
  * Decided: replies and hidden comments count; deleted ones and those removed
- * by the log author's block (or dropped by the gate) don't. Assumed: the
- * viewer's own blocks don't change it, so it's the same for everyone.
+ * by the log author's block (or dropped by the gate) don't. Only the log
+ * author's blocks count, so it's the same for every viewer.
  */
 function proposedCount(scenario: Scenario): number {
 	return scenario.comments.filter((c) => {
@@ -352,10 +352,11 @@ type Fate =
 	/** Gone, and replies say why. */
 	| 'deleted'
 	| 'removed'
+	/** The commenter blocked the viewer. */
+	| 'blocked-by'
 	/** A placeholder row. */
 	| 'hidden'
 	| 'blocking'
-	| 'blocked-by'
 
 function fateOf(scenario: Scenario, c: DemoComment): Fate {
 	if (c.deleted) return 'deleted'
@@ -374,15 +375,13 @@ const CONTEXT: Record<Exclude<Fate, 'shown' | 'hidden'>, string> = {
 	deleted: 'Replying to a deleted comment',
 	removed: 'Replying to a removed comment',
 	blocking: 'Replying to a blocked user',
-	// Not decided; the blocked person's side of the line above.
-	'blocked-by': 'Replying to an unavailable comment',
+	// Says nothing about the block to the person blocked.
+	'blocked-by': 'Replying to a comment',
 }
 
 const PLACEHOLDER = {
 	hidden: 'The author has removed this comment.',
 	blocking: 'You have blocked this user.',
-	// Not decided.
-	'blocked-by': 'This comment is unavailable.',
 } as const
 
 type Row =
@@ -424,10 +423,10 @@ function proposedView(scenario: Scenario): Row[] {
 		switch (fate) {
 			case 'deleted':
 			case 'removed':
+			case 'blocked-by':
 				return []
 			case 'hidden':
 			case 'blocking':
-			case 'blocked-by':
 				return [
 					{
 						kind: 'placeholder',
@@ -568,15 +567,10 @@ function reset() {
 		<div class="todo copy sm">
 			<h3>Still open</h3>
 			<ul>
-				<li>Placeholder and reply text for the blocked person’s side (mocked as “unavailable”).</li>
-				<li>What someone the log author blocked sees on that log.</li>
 				<li>
-					Does the viewer’s own block change the count? Mocked as no, so the count is the same for
-					everyone.
-				</li>
-				<li>
-					Does the log author get anything in incoming for a reply on their log, or only for
-					top-level comments as today?
+					Can someone the log author blocked see the log at all? On Bluesky, a signed-in account
+					can’t see posts by someone who blocked it; signed out, it can, because the records are
+					public. Applies to the whole log page, not just comments.
 				</li>
 			</ul>
 			<h3>Lexicons</h3>
@@ -606,7 +600,7 @@ function reset() {
 				<li>Spot edits (a record update after the create), for the “edited” label.</li>
 				<li>
 					Comment likes (the viewer’s own, and the count for the commenter); “replied to a comment
-					on” and “replied to your comment on” activity.
+					on”, “replied to your comment on”, and “replied to a comment on your log” activity.
 				</li>
 				<li>Accept list subjects, not just logs.</li>
 			</ul>
