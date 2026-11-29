@@ -1,15 +1,11 @@
 <script lang="ts">
-import AvatarImage from '$lib/components/avatar-image.svelte'
-import CommentItem from '$lib/components/comment-item.svelte'
+import CommentItem, { commentAnchor, type ReplyContext } from '$lib/components/comment-item.svelte'
 import type { HydratedComment } from '$lib/server/comments'
 import type { FeedActor } from '$lib/server/feed'
 
 const MINUTE = 60_000
 /** Fixture times count up from here, so oldest-first order matches the fixtures. */
 const START = Date.now() - 3 * 24 * 60 * MINUTE
-
-const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium' })
-const dateTimeFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' })
 
 function avatar(seed: string): string {
 	return `https://api.dicebear.com/9.x/glass/svg?seed=${seed}`
@@ -63,7 +59,10 @@ interface DemoComment {
 	hidden?: boolean
 	/** When the commenter last edited it; would be a new `updatedAt` on the record. */
 	editedAt?: string
+	/** Likes from people outside the demo's roles. */
 	likes?: number
+	/** Roles that liked it here; the Like button adds and removes the viewer. */
+	likedBy?: string[]
 	/**
 	 * The commenter falls outside the replygate's current `allow` rules, which
 	 * were tightened at some point: before or after this comment was posted.
@@ -113,7 +112,7 @@ function makeScenarios(): Scenario[] {
 			title: 'Comments',
 			rule: 'Flat list, oldest first. Anyone the reply gate allows can reply to or like a comment; the commenter can delete it; the log author can hide it. The total counts every comment, replies included.',
 			today:
-				'Listing, Delete, and Hide work. There’s no Reply or Like yet — the dashed row under each comment is a mock.',
+				'Listing, Delete, and Remove work. Like and Reply render in Proposed but aren’t built.',
 			needs: ['Reply and Like actions on `CommentItem`.'],
 			comments: fixtures('flat', [
 				[1, sam, 'The second act is where it really clicked for me.'],
@@ -197,7 +196,7 @@ function makeScenarios(): Scenario[] {
 			title: 'Hidden by the log author',
 			rule: 'Everyone else sees “The author has removed this comment.”, with the name and time still there but not the text, and can’t like it or reply to it. The commenter sees it as normal. Existing replies are unaffected. Still counted.',
 			today:
-				'The author sees it dimmed with “Hidden” and Unhide; everyone else, the commenter included, sees nothing, so replies to it lose their context.',
+				'The author sees it dimmed with “Removed” and Restore; everyone else, the commenter included, sees nothing, so replies to it lose their context.',
 			needs: [
 				'Appview: return hidden comments to everyone, flagged, with the text only for the commenter and the log author. That needs a `viewer` param.',
 				'A placeholder row with name and time, without Reply or Like; the like and comment actions refuse hidden comments too.',
@@ -371,12 +370,13 @@ function fateOf(scenario: Scenario, c: DemoComment): Fate {
 	return 'shown'
 }
 
-const CONTEXT: Record<Exclude<Fate, 'shown' | 'hidden'>, string> = {
-	deleted: 'Replying to a deleted comment',
-	removed: 'Replying to a removed comment',
-	blocking: 'Replying to a blocked user',
+/** “replying to …” when there's no comment to link to. */
+const GONE: Record<Exclude<Fate, 'shown' | 'hidden'>, string> = {
+	deleted: 'a deleted comment',
+	removed: 'a removed comment',
+	blocking: 'a blocked user',
 	// Says nothing about the block to the person blocked.
-	'blocked-by': 'Replying to a comment',
+	'blocked-by': 'a comment',
 }
 
 const PLACEHOLDER = {
@@ -385,74 +385,58 @@ const PLACEHOLDER = {
 } as const
 
 type Row =
-	| {
-			kind: 'comment'
-			uri: string
-			comment: HydratedComment
-			context: string | null
-			editedAt: string | null
-			likes: number
-	  }
-	| {
-			kind: 'placeholder'
-			uri: string
-			/** Hidden comments keep their name and time; blocked ones don't. */
-			author: FeedActor | null
-			createdAt: string
-			text: string
-			context: string | null
-	  }
+	| { kind: 'comment'; comment: DemoComment; hidden: boolean; replyingTo: ReplyContext | null }
+	/** The log author removed it: name and time stay, the text doesn't. */
+	| { kind: 'removed'; comment: DemoComment; replyingTo: ReplyContext | null }
+	| { kind: 'blocked'; comment: DemoComment }
+
+/** Proposed-column ids, so links don't jump to the same comment in Today. */
+function proposedId(commentUri: string): string {
+	return `proposed-${commentAnchor(commentUri)}`
+}
 
 /** The decided rules, as a flat list of rows for the current viewer. */
 function proposedView(scenario: Scenario): Row[] {
 	const byUri = new Map(scenario.comments.map((c) => [c.uri, c]))
 
-	function contextFor(c: DemoComment): string | null {
+	function replyingTo(c: DemoComment): ReplyContext | null {
 		if (!c.parent) return null
 		const parent = byUri.get(c.parent)
-		if (!parent) return CONTEXT.deleted
+		if (!parent) return { kind: 'gone', text: GONE.deleted }
 		const fate = fateOf(scenario, parent)
 		return fate === 'shown' || fate === 'hidden'
-			? `Replying to ${nameOf(parent.author)}`
-			: CONTEXT[fate]
+			? { kind: 'comment', name: nameOf(parent.author), href: `#${proposedId(parent.uri)}` }
+			: { kind: 'gone', text: GONE[fate] }
 	}
 
 	return scenario.comments.toSorted(byTime).flatMap((c): Row[] => {
-		const fate = fateOf(scenario, c)
-		const context = contextFor(c)
-		switch (fate) {
+		switch (fateOf(scenario, c)) {
 			case 'deleted':
 			case 'removed':
 			case 'blocked-by':
 				return []
 			case 'hidden':
+				return [{ kind: 'removed', comment: c, replyingTo: replyingTo(c) }]
 			case 'blocking':
-				return [
-					{
-						kind: 'placeholder',
-						uri: c.uri,
-						author: fate === 'hidden' ? c.author : null,
-						createdAt: c.createdAt,
-						text: PLACEHOLDER[fate],
-						context: fate === 'hidden' ? context : null,
-					},
-				]
-			case 'shown': {
+				return [{ kind: 'blocked', comment: c }]
+			case 'shown':
 				// The commenter sees their hidden comment as normal; only the log author sees the flag.
-				const hidden = Boolean(c.hidden) && isLogAuthor
 				return [
 					{
 						kind: 'comment',
-						uri: c.uri,
-						comment: hydrated(c, hidden),
-						context,
-						editedAt: c.editedAt ?? null,
-						likes: c.likes ?? 0,
+						comment: c,
+						hidden: Boolean(c.hidden) && isLogAuthor,
+						replyingTo: replyingTo(c),
 					},
 				]
-			}
 		}
 	})
+}
+
+function toggleLike(scenario: Scenario, c: DemoComment, liked: boolean) {
+	if (!viewerDid) return
+	const others = (c.likedBy ?? []).filter((did) => did !== viewerDid)
+	update(scenario, c.uri, { likedBy: liked ? [...others, viewerDid] : others })
 }
 
 /** Replies follow the reply gate: someone it now leaves out can't reply either. */
@@ -481,9 +465,11 @@ function reset() {
 	{#each text.split('`') as part, i (i)}{#if i % 2}<code>{part}</code>{:else}{part}{/if}{/each}
 {/snippet}
 
+<!-- Today: what the log page passes now. -->
 {#snippet item(scenario: Scenario, comment: HydratedComment)}
 	<CommentItem
 		{comment}
+		byLogAuthor={comment.author.did === logAuthor.did}
 		canDelete={viewerDid !== null && comment.author.did === viewerDid}
 		canHide={isLogAuthor}
 		onremove={(removed) => update(scenario, removed, { deleted: true })}
@@ -494,41 +480,42 @@ function reset() {
 {/snippet}
 
 {#snippet proposedRow(scenario: Scenario, row: Row)}
-	<li class="row">
-		{#if row.context || (row.kind === 'comment' && row.editedAt)}
-			<p class="mock-line">
-				{#if row.context}<span class="mock">↳ {row.context}</span>{/if}
-				{#if row.kind === 'comment' && row.editedAt}
-					<span class="mock" title="Edited {dateTimeFormat.format(new Date(row.editedAt))}"
-						>edited</span
-					>
-				{/if}
-			</p>
-		{/if}
-		{#if row.kind === 'placeholder'}
-			<div class="placeholder">
-				<span class="placeholder-avatar">
-					{#if row.author}<AvatarImage image={row.author.avatarUrl} />{/if}
-				</span>
-				<div class="placeholder-body">
-					{#if row.author}
-						<p class="placeholder-meta">
-							<span>{nameOf(row.author)}</span>
-							<time datetime={row.createdAt}>{dateFormat.format(new Date(row.createdAt))}</time>
-						</p>
-					{/if}
-					<p class="placeholder-text mock">{row.text}</p>
-				</div>
-			</div>
-		{:else}
-			<ol class="comment-list">{@render item(scenario, row.comment)}</ol>
-			<p class="mock-line actions">
-				{#if mayReply(scenario)}<span class="mock">Reply</span>{/if}
-				<!-- Only the commenter sees the count. -->
-				<span class="mock">♡ {viewerDid === row.comment.author.did ? row.likes : 'Like'}</span>
-			</p>
-		{/if}
-	</li>
+	{@const c = row.comment}
+	{#if row.kind === 'blocked'}
+		<li class="blocked">{PLACEHOLDER.blocking}</li>
+	{:else if row.kind === 'removed'}
+		<CommentItem
+			comment={hydrated(c, false)}
+			id={proposedId(c.uri)}
+			byLogAuthor={c.author.did === logAuthor.did}
+			replyingTo={row.replyingTo}
+			notice={PLACEHOLDER.hidden}
+		/>
+	{:else}
+		{@const own = viewerDid !== null && c.author.did === viewerDid}
+		{@const likedBy = c.likedBy ?? []}
+		<CommentItem
+			comment={hydrated(c, row.hidden)}
+			id={proposedId(c.uri)}
+			byLogAuthor={c.author.did === logAuthor.did}
+			replyingTo={row.replyingTo}
+			editedAt={c.editedAt}
+			like={viewerDid
+				? {
+						liked: likedBy.includes(viewerDid),
+						count: own ? (c.likes ?? 0) + likedBy.length : undefined,
+						onchange: (liked) => toggleLike(scenario, c, liked),
+					}
+				: null}
+			onreply={mayReply(scenario) ? () => {} : undefined}
+			canDelete={own}
+			canHide={isLogAuthor}
+			onremove={(removed) => update(scenario, removed, { deleted: true })}
+			onrestore={(restored) => update(scenario, restored.uri, { deleted: false })}
+			onhiddenchange={(changed, hidden) => update(scenario, changed, { hidden })}
+			onerror={(message) => (lastError = message)}
+		/>
+	{/if}
 {/snippet}
 
 <article class="page">
@@ -537,8 +524,9 @@ function reset() {
 		<p class="copy secondary">
 			Comment states on one log by {nameOf(logAuthor)}. <strong>Today</strong> is the real
 			<code>CommentItem</code> list under today’s appview rules. <strong>Proposed</strong> applies the
-			decided rules — dashed outlines mark UI that doesn’t exist yet. Hide and Delete work here (nothing
-			is written), so you can watch a state turn into another. These rules carry over to comments on lists.
+			decided rules through the same component: replies, tags, Like, and Reply render, but Reply and the
+			states behind them aren’t built yet. Like, Remove, and Delete work here (nothing is written), so
+			you can watch a state turn into another. These rules carry over to comments on lists.
 		</p>
 		<nav class="toc">
 			<a href="#rules">Rules</a>
@@ -645,7 +633,7 @@ function reset() {
 					<h3 class="column-label">Proposed · count {proposedCount(scenario)}</h3>
 					{#if proposedView(scenario).length}
 						<ol class="comment-list">
-							{#each proposedView(scenario) as row (row.uri)}
+							{#each proposedView(scenario) as row (row.comment.uri)}
 								{@render proposedRow(scenario, row)}
 							{/each}
 						</ol>
@@ -802,64 +790,11 @@ function reset() {
 	list-style: none;
 }
 
-.row {
-	display: grid;
-	gap: 8px;
-}
-
-/* Lines up with the comment text: avatar (1.5rem) + gap (12px). */
-.mock-line {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 6px;
-
-	&.actions {
-		padding-inline-start: calc(1.5rem + 12px);
-	}
-}
-
-.mock {
-	padding: 2px 6px;
-	font-size: 0.75rem;
-	color: var(--color-grey-400);
-	border: 1px dashed var(--color-grey-500);
-	border-radius: 4px;
-}
-
-.placeholder {
-	display: grid;
-	grid-template-columns: 1.5rem 1fr;
-	gap: 12px;
-}
-
-.placeholder-avatar {
-	inline-size: 1.5rem;
-	block-size: 1.5rem;
-}
-
-.placeholder-body {
-	display: grid;
-	gap: 10px;
-	justify-items: start;
-}
-
-.placeholder-meta {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 8px;
-	align-items: baseline;
+.blocked {
+	padding-inline-start: calc(1.25rem + 8px);
 	font-size: 0.875rem;
-	color: var(--color-grey-300);
-	text-box: trim-both cap alphabetic;
-
-	time {
-		font-size: 0.75rem;
-		color: var(--color-grey-400);
-	}
-}
-
-.placeholder-text {
 	font-style: italic;
+	color: var(--color-grey-400);
 }
 
 code {
