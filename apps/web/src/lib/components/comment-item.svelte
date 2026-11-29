@@ -40,6 +40,8 @@ interface Props {
 	like?: { liked: boolean; count?: number; onchange: (liked: boolean) => void } | null
 	/** Shows the Reply button. */
 	onreply?: () => void
+	/** Shows the Edit button. Leave unset for a comment the log author hid: it can't be edited. */
+	onedit?: () => void
 	/** The viewer wrote it, so they can delete it. */
 	canDelete?: boolean
 	/** The viewer wrote the log, so they can remove (hide) it. */
@@ -63,6 +65,7 @@ let {
 	notice = null,
 	like = null,
 	onreply,
+	onedit,
 	canDelete = false,
 	canHide = false,
 	onremove,
@@ -75,7 +78,7 @@ let name = $derived(comment.author.displayName ?? comment.author.handle ?? comme
 let profileUrl = $derived(`/${comment.author.handle ?? comment.author.did}/`)
 // The log author's own comment only needs Delete; removing it would just hide it from others.
 let showHide = $derived(canHide && !canDelete)
-let showActions = $derived(Boolean(like || onreply || showHide || canDelete))
+let showActions = $derived(Boolean(like || onreply || onedit || showHide || canDelete))
 
 function errorFrom(result: { type: string; data?: Record<string, unknown> }, fallback: string) {
 	const message = result.type === 'failure' ? result.data?.error : undefined
@@ -139,8 +142,11 @@ function errorFrom(result: { type: string; data?: Record<string, unknown> }, fal
 						{/if}
 					</div>
 				{/if}
-				{#if showHide || canDelete}
+				{#if onedit || showHide || canDelete}
 					<div class="group">
+						{#if onedit}
+							<button class="action" type="button" onclick={onedit}>Edit</button>
+						{/if}
 						{#if showHide}
 							<form
 								method="POST"

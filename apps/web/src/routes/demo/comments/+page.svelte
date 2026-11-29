@@ -144,11 +144,13 @@ function makeScenarios(): Scenario[] {
 		{
 			id: 'edited',
 			title: 'Edited',
-			rule: 'Respawn has no edit UI, but a comment lives in the commenter’s repo, so another client can still edit it, at any time. An edited comment keeps its place (by original post date) and shows “edited”, with the edit date in a tooltip.',
+			rule: 'The commenter can edit their comment at any time, unless the log author has removed it. An edited comment keeps its place (by original post date) and shows “Edited”, with the edit date in a tooltip. View as Sam to see Edit.',
 			today:
-				'An edit from another client swaps the text silently: records have no edit time to show.',
+				'There’s no edit. An edit from another client swaps the text silently: records have no edit time to show.',
 			needs: [
-				'Nothing of ours writes the comment, so an `updatedAt` field wouldn’t be set reliably. The appview has to notice the edit itself: a record update after the create, and when. Check what HappyView keeps.',
+				'Lexicon: optional `updatedAt` on the comment record, set by our edit. (An edit from another client that doesn’t set it shows no label.)',
+				'Edit UI: inline textarea with Save and Cancel; an `editComment` action that `putRecord`s with `swapRecord`, keeping `createdAt`, `subject`, and `parent`, and refuses a hidden comment.',
+				'The commenter needs to know their comment is hidden to drop Edit, but the appview only flags hidden comments for the log author today.',
 				'An edit changes the CID, so replies’ `parent` and likes’ `subject` strongRefs go stale. Match both by URI only.',
 				'Hidden stays hidden: `hiddenComments` is by URI.',
 			],
@@ -508,6 +510,7 @@ function reset() {
 					}
 				: null}
 			onreply={mayReply(scenario) ? () => {} : undefined}
+			onedit={own && !c.hidden ? () => {} : undefined}
 			canDelete={own}
 			canHide={isLogAuthor}
 			onremove={(removed) => update(scenario, removed, { deleted: true })}
@@ -563,6 +566,7 @@ function reset() {
 			</ul>
 			<h3>Lexicons</h3>
 			<ul>
+				<li>Optional <code>updatedAt</code> on the comment record, set by our edit.</li>
 				<li>
 					Optional: raise <code>hiddenComments</code> from 50 to 300. 50 is our own choice;
 					Bluesky’s
@@ -585,7 +589,7 @@ function reset() {
 					not counted.
 				</li>
 				<li>Gate compared against index time, only for comments indexed after the change.</li>
-				<li>Spot edits (a record update after the create), for the “edited” label.</li>
+				<li>Return the comment’s <code>updatedAt</code> for the “Edited” label.</li>
 				<li>
 					Comment likes (the viewer’s own, and the count for the commenter); “replied to a comment
 					on”, “replied to your comment on”, and “replied to a comment on your log” activity.
@@ -598,7 +602,10 @@ function reset() {
 					<code>parent</code>, <code>facets</code>, and the edit time on
 					<code>HydratedComment</code>.
 				</li>
-				<li>Reply and Like (no Edit); context line; “edited” label; placeholder rows.</li>
+				<li>
+					Reply, Like, and Edit (not on hidden comments); context line; “Edited” label; placeholder
+					rows.
+				</li>
 				<li>Reply and like actions refuse hidden comments, blocked people, and the reply gate.</li>
 				<li>Match replies and likes by URI: edits change the CID.</li>
 				<li>Block button on profiles.</li>
