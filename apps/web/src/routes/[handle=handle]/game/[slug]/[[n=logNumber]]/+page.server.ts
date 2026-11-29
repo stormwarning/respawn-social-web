@@ -129,6 +129,7 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders, fetch }
 
 	return {
 		handle,
+		authorDid: actor.did,
 		displayName: profile?.value.displayName || handle,
 		avatarUrl: avatarUrlForBlob(actor.pds, actor.did, profile?.value.avatar),
 		log: toPlainRecord(log.value),

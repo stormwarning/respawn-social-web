@@ -163,6 +163,7 @@ let hideReview = $derived(
 					{#each comments as comment (comment.uri)}
 						<CommentItem
 							{comment}
+							byLogAuthor={comment.author.did === data.authorDid}
 							canDelete={comment.author.did === data.viewerDid}
 							canHide={data.isSelf}
 							onremove={removeComment}

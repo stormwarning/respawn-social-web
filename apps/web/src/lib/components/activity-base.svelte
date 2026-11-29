@@ -1,5 +1,6 @@
 <script lang="ts">
 import type { Snippet } from 'svelte'
+import { relativeAge } from '$lib/relative-age'
 import AvatarImage from './avatar-image.svelte'
 
 interface Props {
@@ -12,25 +13,6 @@ interface Props {
 }
 
 let { children, showAvatar = true, avatar = null, createdAt }: Props = $props()
-
-const MINUTE = 60_000
-const HOUR = 60 * MINUTE
-const DAY = 24 * HOUR
-// Feed ages are approximate by design, so months and years use flat averages
-// rather than walking the calendar.
-const MONTH = 30 * DAY
-const YEAR = 365 * DAY
-
-/** Compact feed age: "just now", "5m", "3h", "2d", "7mo", "1y". */
-function relativeAge(iso: string): string {
-	const elapsed = Date.now() - new Date(iso).getTime()
-	if (elapsed < MINUTE) return 'just now'
-	if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)}m`
-	if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)}h`
-	if (elapsed < MONTH) return `${Math.floor(elapsed / DAY)}d`
-	if (elapsed < YEAR) return `${Math.floor(elapsed / MONTH)}mo`
-	return `${Math.floor(elapsed / YEAR)}y`
-}
 </script>
 
 <div class="activity {showAvatar ? 'show-avatar' : ''}">
