@@ -1,3 +1,4 @@
+import type { StrongRef } from '$lib/atproto/like'
 import { appviewEnabled, getComments, type CommentView } from '$lib/server/appview'
 import { hydrateActors, type FeedActor } from '$lib/server/feed'
 
@@ -8,6 +9,10 @@ export interface HydratedComment {
 	author: FeedActor
 	text: string
 	createdAt: string
+	/** Set when the commenter has edited it. */
+	updatedAt: string | null
+	/** The comment this one replies to. */
+	parent: StrongRef | null
 	/** The log's author hid it. Only ever set on the author's own view. */
 	hidden: boolean
 }
@@ -28,6 +33,12 @@ export function hydrateComment(view: CommentView, author: FeedActor): HydratedCo
 		author,
 		text: view.record.text,
 		createdAt: view.record.createdAt,
+		updatedAt: view.record.updatedAt ?? null,
+		// Only a well-formed ref: the record comes from any client.
+		parent:
+			typeof view.record.parent?.uri === 'string'
+				? { uri: view.record.parent.uri, cid: String(view.record.parent.cid ?? '') }
+				: null,
 		hidden: view.hidden === true,
 	}
 }

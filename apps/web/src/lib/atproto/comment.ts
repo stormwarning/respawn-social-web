@@ -7,7 +7,7 @@ import {
 	type RespawnLogRecord,
 	type RespawnReplygateRecord,
 } from '$lib/atproto/log'
-import { getRecordOrNull } from '$lib/atproto/records'
+import { getRecordOrNull, type RecordEnvelope } from '$lib/atproto/records'
 import type { Facet } from '$lib/richtext/types'
 
 export const RESPAWN_COMMENT_COLLECTION = Collections.comment
@@ -24,6 +24,8 @@ export interface RespawnCommentRecord {
 	/** Optional parent comment, for threaded replies. */
 	parent?: StrongRef
 	createdAt: string
+	/** Set when the commenter edits it. */
+	updatedAt?: string
 }
 
 /** Comment on a log or list. The record lives in the commenter's repo. */
@@ -45,6 +47,50 @@ export async function createComment(
 		record,
 	})
 	return { uri: res.data.uri, cid: res.data.cid, record }
+}
+
+/**
+ * Replace a comment's text, keeping where it sits (`createdAt`) and what it
+ * answers (`subject`, `parent`). Facets are dropped: their byte offsets
+ * belonged to the old text. `swapRecord` makes a concurrent edit fail rather
+ * than one silently overwriting the other.
+ */
+export async function updateComment(
+	agent: Agent,
+	did: string,
+	existing: RecordEnvelope<RespawnCommentRecord>,
+	text: string,
+	now = new Date(),
+): Promise<{ uri: string; cid: string; record: RespawnCommentRecord }> {
+	const { facets: _facets, ...kept } = existing.value
+	const record = {
+		...kept,
+		$type: RESPAWN_COMMENT_COLLECTION,
+		text,
+		updatedAt: now.toISOString(),
+	} satisfies RespawnCommentRecord
+	const res = await agent.com.atproto.repo.putRecord({
+		repo: did,
+		collection: RESPAWN_COMMENT_COLLECTION,
+		rkey: existing.rkey,
+		record,
+		swapRecord: existing.cid || undefined,
+	})
+	return { uri: res.data.uri, cid: res.data.cid, record }
+}
+
+/**
+ * Why a comment can't be replied to on this log, or null if it can: it has to
+ * be on the same subject, and not hidden by the log's author.
+ */
+export function replyRefusal(
+	parent: { uri: string; value: Pick<RespawnCommentRecord, 'subject'> } | null,
+	logUri: string,
+	hiddenComments: readonly string[] = [],
+): string | null {
+	if (!parent || parent.value.subject?.uri !== logUri) return 'That comment isn’t on this log.'
+	if (hiddenComments.includes(parent.uri)) return 'The author has removed that comment.'
+	return null
 }
 
 export async function deleteComment(agent: Agent, did: string, rkey: string): Promise<void> {

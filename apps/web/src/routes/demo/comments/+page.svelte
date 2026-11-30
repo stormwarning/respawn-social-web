@@ -314,6 +314,8 @@ function hydrated(comment: DemoComment, hidden: boolean): HydratedComment {
 		author: comment.author,
 		text: comment.text,
 		createdAt: comment.createdAt,
+		updatedAt: comment.editedAt ?? null,
+		parent: comment.parent ? { uri: comment.parent, cid: 'demo' } : null,
 		hidden,
 	}
 }
@@ -510,7 +512,8 @@ function reset() {
 					}
 				: null}
 			onreply={mayReply(scenario) ? () => {} : undefined}
-			onedit={own && !c.hidden ? () => {} : undefined}
+			canEdit={own && !c.hidden}
+			onedited={(edit) => update(scenario, edit.uri, { text: edit.text, editedAt: edit.updatedAt })}
 			canDelete={own}
 			canHide={isLogAuthor}
 			onremove={(removed) => update(scenario, removed, { deleted: true })}

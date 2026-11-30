@@ -7,8 +7,11 @@ import {
 	deleteComment,
 	HiddenCommentLimitError,
 	mayComment,
+	replyRefusal,
 	RESPAWN_COMMENT_COLLECTION,
 	setCommentHidden,
+	updateComment,
+	type RespawnCommentRecord,
 } from '$lib/atproto/comment'
 import { findFollow } from '$lib/atproto/graph'
 import { createLike, deleteLike, findLike } from '$lib/atproto/like'
@@ -60,10 +63,10 @@ async function viewerMayComment(
 	})
 }
 
-/** The comment a form names, if it's a comment at all. */
-function commentUriFrom(form: FormData): AtUri | null {
+/** The comment a form field names, if it's a comment at all. */
+function commentUriFrom(form: FormData, field = 'uri'): AtUri | null {
 	try {
-		const uri = new AtUri(String(form.get('uri') ?? ''))
+		const uri = new AtUri(String(form.get(field) ?? ''))
 		return uri.collection === RESPAWN_COMMENT_COLLECTION && uri.rkey ? uri : null
 	} catch {
 		return null
@@ -71,6 +74,25 @@ function commentUriFrom(form: FormData): AtUri | null {
 }
 
 const logNumber = (n: string | undefined) => (n ? Number(n) : 1)
+
+/** The comment text a form sent, or why it can't be posted. */
+function commentTextFrom(form: FormData): { text: string } | { error: string } {
+	const text = String(form.get('text') ?? '').trim()
+	if (!text) return { error: 'Comment cannot be empty.' }
+	if (text.length > MAX_COMMENT_LENGTH) return { error: 'Comment is too long.' }
+	return { text }
+}
+
+/** A comment from its writer's repo, wherever that is. */
+async function fetchComment(uri: AtUri) {
+	const actor = await resolveActor(uri.host)
+	return getRecordOrNull<RespawnCommentRecord>(
+		publicAgent(actor.pds),
+		actor.did,
+		RESPAWN_COMMENT_COLLECTION,
+		uri.rkey,
+	)
+}
 
 export const load: PageServerLoad = async ({ params, locals, setHeaders, fetch }) => {
 	const n = logNumber(params.n)
@@ -179,9 +201,10 @@ export const actions: Actions = {
 		const { agent, user } = locals
 
 		const form = await request.formData()
-		const text = String(form.get('text') ?? '').trim()
-		if (!text) return fail(400, { error: 'Comment cannot be empty.' })
-		if (text.length > MAX_COMMENT_LENGTH) return fail(400, { error: 'Comment is too long.' })
+		const sent = commentTextFrom(form)
+		if ('error' in sent) return fail(400, { error: sent.error })
+		const parentUri = form.get('parent') ? commentUriFrom(form, 'parent') : null
+		if (form.get('parent') && !parentUri) return fail(400, { error: 'Not a comment.' })
 
 		try {
 			const loaded = await loadLog(params.handle, params.slug, logNumber(params.n))
@@ -196,12 +219,20 @@ export const actions: Actions = {
 				Collections.replygate,
 				log.rkey,
 			)
+			// Replies follow the same gate as comments.
 			if (!(await viewerMayComment(loaded, replygate?.value, { did: user.did, agent }))) {
 				return fail(403, { error: 'The author has limited who can comment on this log.' })
 			}
+			// The parent's CID comes from its record, not the form, so the ref is current.
+			const parent = parentUri ? await fetchComment(parentUri) : null
+			if (parentUri) {
+				const refusal = replyRefusal(parent, log.uri, replygate?.value.hiddenComments)
+				if (refusal) return fail(400, { error: refusal })
+			}
 			const created = await createComment(agent, user.did, {
-				text,
+				text: sent.text,
 				subject: { uri: log.uri, cid: log.cid },
+				parent: parent ? { uri: parent.uri, cid: parent.cid } : undefined,
 			})
 			// The appview picks the comment up off Jetstream a moment later, so the
 			// page shows this copy until a reload finds the indexed one.
@@ -215,6 +246,51 @@ export const actions: Actions = {
 		} catch (err) {
 			console.error('[log] comment failed', err)
 			return fail(500, { error: 'Could not post comment. Try again.' })
+		}
+	},
+	editComment: async ({ params, locals, request }) => {
+		if (!locals.user || !locals.agent) redirect(303, '/login')
+		const { agent, user } = locals
+		const form = await request.formData()
+		const uri = commentUriFrom(form)
+		if (!uri) return fail(400, { error: 'Not a comment.' })
+		if (uri.host !== user.did) return fail(403, { error: 'You can only edit your own comments.' })
+		const sent = commentTextFrom(form)
+		if ('error' in sent) return fail(400, { error: sent.error })
+
+		try {
+			const { actor, repo, log } = await loadLog(params.handle, params.slug, logNumber(params.n))
+			if (!log) return fail(404, { error: 'Log not found.' })
+			const [existing, replygate] = await Promise.all([
+				getRecordOrNull<RespawnCommentRecord>(
+					agent,
+					user.did,
+					RESPAWN_COMMENT_COLLECTION,
+					uri.rkey,
+				),
+				getRecordOrNull<RespawnReplygateRecord>(repo, actor.did, Collections.replygate, log.rkey),
+			])
+			if (existing?.value.subject?.uri !== log.uri) {
+				return fail(404, { error: 'Comment not found.' })
+			}
+			if (replygate?.value.hiddenComments?.includes(existing.uri)) {
+				return fail(403, { error: 'The author has removed this comment, so it can’t be edited.' })
+			}
+			const updated = await updateComment(agent, user.did, existing, sent.text)
+			return {
+				edited: {
+					uri: updated.uri,
+					cid: updated.cid,
+					text: updated.record.text,
+					updatedAt: updated.record.updatedAt,
+				},
+			}
+		} catch (err) {
+			if ((err as { error?: unknown } | null)?.error === 'InvalidSwap') {
+				return fail(409, { error: 'This comment changed somewhere else. Reload and try again.' })
+			}
+			console.error('[log] edit comment failed', err)
+			return fail(500, { error: 'Could not save comment. Try again.' })
 		}
 	},
 	deleteComment: async ({ locals, request }) => {

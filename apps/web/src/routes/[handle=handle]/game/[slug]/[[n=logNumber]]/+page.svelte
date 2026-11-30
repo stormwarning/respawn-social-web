@@ -10,6 +10,7 @@ import LikeButton from '$lib/components/like-button.svelte'
 import RichText from '$lib/components/rich-text.svelte'
 import GrainCard from '$lib/components/grain-card.svelte'
 import RatingStars from '$lib/components/rating-stars.svelte'
+import { replyContext } from '$lib/comment-context'
 import { activityVerb } from '$lib/log-form'
 import { viewerState } from '$lib/viewer-state.svelte'
 
@@ -28,6 +29,27 @@ let commentCount = $derived(data.comments.count)
 let commentsCursor = $derived(data.comments.cursor)
 /** Delete, hide, and load-more failures; the comment box shows its own. */
 let commentsError = $state<string | null>(null)
+let commentsByUri = $derived(new Map(comments.map((c) => [c.uri, c])))
+/** The comment the box is replying to; navigating to another log clears it. */
+let replyTo = $derived.by((): HydratedComment | null => {
+	void data.logUri
+	return null
+})
+let commentBox = $state<HTMLTextAreaElement>()
+
+function startReply(comment: HydratedComment) {
+	replyTo = comment
+	commentBox?.focus()
+	commentBox?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+}
+
+function applyEdit(edit: { uri: string; cid?: string; text: string; updatedAt: string }) {
+	comments = comments.map((c) =>
+		c.uri === edit.uri
+			? { ...c, text: edit.text, updatedAt: edit.updatedAt, cid: edit.cid ?? c.cid }
+			: c,
+	)
+}
 
 function removeComment(uri: string) {
 	const removed = comments.find((c) => c.uri === uri)
@@ -164,6 +186,13 @@ let hideReview = $derived(
 						<CommentItem
 							{comment}
 							byLogAuthor={comment.author.did === data.authorDid}
+							replyingTo={replyContext(comment, commentsByUri)}
+							editedAt={comment.updatedAt}
+							onreply={data.viewerCanComment && !comment.hidden
+								? () => startReply(comment)
+								: undefined}
+							canEdit={comment.author.did === data.viewerDid && !comment.hidden}
+							onedited={applyEdit}
 							canDelete={comment.author.did === data.viewerDid}
 							canHide={data.isSelf}
 							onremove={removeComment}
@@ -214,13 +243,34 @@ let hideReview = $derived(
 							if (posted) {
 								comments = [...comments, posted]
 								commentCount += 1
+								replyTo = null
 							}
 							// Not invalidating: the appview hasn't indexed the new comment yet,
 							// so a reload would drop it from the list.
 							await update({ invalidateAll: false })
 						}}
 				>
-					<textarea name="text" rows="3" maxlength="3000" placeholder="Add a comment"></textarea>
+					{#if replyTo}
+						<p class="replying-to">
+							Replying to {replyTo.author.displayName ??
+								replyTo.author.handle ??
+								replyTo.author.did}
+							<button
+								class="cancel-reply"
+								type="button"
+								aria-label="Cancel reply"
+								onclick={() => (replyTo = null)}><Icon name="x" /></button
+							>
+						</p>
+						<input type="hidden" name="parent" value={replyTo.uri} />
+					{/if}
+					<textarea
+						bind:this={commentBox}
+						name="text"
+						rows="3"
+						maxlength="3000"
+						placeholder={replyTo ? 'Add a reply' : 'Add a comment'}
+					></textarea>
 					{#if form?.error}<p class="error">{form.error}</p>{/if}
 					<button class="button" type="submit"><span>Comment</span></button>
 				</form>
@@ -356,6 +406,32 @@ h1 {
 
 	&:hover {
 		color: var(--color-grey-050);
+	}
+}
+
+.replying-to {
+	display: flex;
+	gap: 4px;
+	align-items: center;
+	font-size: 0.875rem;
+	color: var(--color-grey-300);
+}
+
+.cancel-reply {
+	display: flex;
+	padding: 4px;
+	color: var(--color-grey-400);
+	cursor: pointer;
+	background: none;
+	border: none;
+	border-radius: 4px;
+
+	&:hover {
+		color: var(--color-grey-100);
+	}
+
+	&:focus-visible {
+		outline: 2px solid var(--color-accent);
 	}
 }
 

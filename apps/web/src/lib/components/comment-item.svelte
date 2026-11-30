@@ -40,8 +40,10 @@ interface Props {
 	like?: { liked: boolean; count?: number; onchange: (liked: boolean) => void } | null
 	/** Shows the Reply button. */
 	onreply?: () => void
-	/** Shows the Edit button. Leave unset for a comment the log author hid: it can't be edited. */
-	onedit?: () => void
+	/** The viewer wrote it and may edit it. Leave false for a comment the log author hid. */
+	canEdit?: boolean
+	/** An edit was saved. */
+	onedited?: (edit: { uri: string; cid?: string; text: string; updatedAt: string }) => void
 	/** The viewer wrote it, so they can delete it. */
 	canDelete?: boolean
 	/** The viewer wrote the log, so they can remove (hide) it. */
@@ -65,7 +67,8 @@ let {
 	notice = null,
 	like = null,
 	onreply,
-	onedit,
+	canEdit = false,
+	onedited,
 	canDelete = false,
 	canHide = false,
 	onremove,
@@ -78,7 +81,14 @@ let name = $derived(comment.author.displayName ?? comment.author.handle ?? comme
 let profileUrl = $derived(`/${comment.author.handle ?? comment.author.did}/`)
 // The log author's own comment only needs Delete; removing it would just hide it from others.
 let showHide = $derived(canHide && !canDelete)
-let showActions = $derived(Boolean(like || onreply || onedit || showHide || canDelete))
+let showActions = $derived(Boolean(like || onreply || canEdit || showHide || canDelete))
+let editing = $state(false)
+let saving = $state(false)
+
+function focusEnd(textarea: HTMLTextAreaElement) {
+	textarea.focus()
+	textarea.setSelectionRange(textarea.value.length, textarea.value.length)
+}
 
 function errorFrom(result: { type: string; data?: Record<string, unknown> }, fallback: string) {
 	const message = result.type === 'failure' ? result.data?.error : undefined
@@ -117,6 +127,49 @@ function errorFrom(result: { type: string; data?: Record<string, unknown> }, fal
 	</p>
 	{#if notice}
 		<p class="text notice">{notice}</p>
+	{:else if editing}
+		<form
+			class="edit"
+			method="POST"
+			action="?/editComment"
+			use:enhance={({ formData }) => {
+				saving = true
+				const text = String(formData.get('text') ?? '').trim()
+				return ({ result }) => {
+					saving = false
+					if (result.type === 'success') {
+						const edited = result.data?.edited as { cid?: string; updatedAt?: string } | undefined
+						onedited?.({
+							uri: comment.uri,
+							cid: edited?.cid,
+							text,
+							updatedAt: edited?.updatedAt ?? new Date().toISOString(),
+						})
+						editing = false
+					} else {
+						onerror?.(errorFrom(result, 'Could not save comment. Try again.'))
+					}
+				}
+			}}
+		>
+			<input type="hidden" name="uri" value={comment.uri} />
+			<textarea
+				name="text"
+				rows="3"
+				maxlength="3000"
+				aria-label="Edit comment"
+				required
+				onkeydown={(event) => {
+					if (event.key === 'Escape') editing = false
+				}}
+				value={comment.text}
+				{@attach focusEnd}
+			></textarea>
+			<div class="edit-actions">
+				<button class="action" type="submit" disabled={saving}>Save</button>
+				<button class="action" type="button" onclick={() => (editing = false)}>Cancel</button>
+			</div>
+		</form>
 	{:else}
 		<p class="text">{comment.text}</p>
 		{#if showActions}
@@ -142,10 +195,10 @@ function errorFrom(result: { type: string; data?: Record<string, unknown> }, fal
 						{/if}
 					</div>
 				{/if}
-				{#if onedit || showHide || canDelete}
+				{#if canEdit || showHide || canDelete}
 					<div class="group">
-						{#if onedit}
-							<button class="action" type="button" onclick={onedit}>Edit</button>
+						{#if canEdit}
+							<button class="action" type="button" onclick={() => (editing = true)}>Edit</button>
 						{/if}
 						{#if showHide}
 							<form
@@ -289,6 +342,28 @@ function errorFrom(result: { type: string; data?: Record<string, unknown> }, fal
 	white-space: pre-line;
 }
 
+.edit {
+	display: grid;
+	grid-column: 2 / -1;
+	gap: 8px;
+
+	textarea {
+		inline-size: 100%;
+		padding: var(--space-2) var(--space-3);
+		font: inherit;
+		color: var(--color-text);
+		background: var(--color-surface);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius);
+	}
+}
+
+.edit-actions {
+	display: flex;
+	gap: 4px;
+	margin-inline-start: -6px;
+}
+
 .notice {
 	font-style: italic;
 	color: var(--color-grey-400);
@@ -330,13 +405,18 @@ function errorFrom(result: { type: string; data?: Record<string, unknown> }, fal
 		color: var(--color-grey-500);
 	}
 
-	&:hover {
-		color: var(--color-grey-050);
-	}
-
 	&:focus-visible {
 		outline: 2px solid var(--color-accent);
 		outline-offset: 2px;
+	}
+
+	&:disabled {
+		cursor: default;
+		opacity: 0.5;
+	}
+
+	&:hover:not(:disabled) {
+		color: var(--color-grey-050);
 	}
 }
 </style>
