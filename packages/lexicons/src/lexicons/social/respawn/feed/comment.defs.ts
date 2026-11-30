@@ -26,6 +26,11 @@ type Main = {
    */
   parent?: RepoStrongRef.Main
   createdAt: l.DatetimeString
+
+  /**
+   * When the commenter last edited the comment. Absent if it was never edited.
+   */
+  updatedAt?: l.DatetimeString
 }
 
 export type { Main }
@@ -52,6 +57,9 @@ const main = /*#__PURE__*/ l.record<'tid', Main>(
       ),
     ),
     createdAt: /*#__PURE__*/ l.string({ format: 'datetime' }),
+    updatedAt: /*#__PURE__*/ l.optional(
+      /*#__PURE__*/ l.string({ format: 'datetime' }),
+    ),
   }),
 )
 

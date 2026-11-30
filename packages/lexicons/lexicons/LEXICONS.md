@@ -103,8 +103,13 @@ with a review can be commented on.
 - text: string (max 3000 graphemes)
 - facets: rich-text facets (unused by the web app so far)
 - subject: strongRef to the log
-- parent: strongRef to another comment, for threaded replies (not written yet;
-  the list is flat)
+- parent: strongRef to the comment this replies to. The list stays flat, in
+  time order; a reply just says what it answers.
+- updatedAt: datetime, set when the commenter edits it (optional)
+
+The commenter can edit or delete their comment; an edit keeps `createdAt`,
+`subject`, and `parent`, so it doesn't move in the list. Replies and likes
+point at a comment by URI, since an edit changes its CID.
 
 The log's author can't delete someone else's comment, but their
 `social.respawn.feed.replygate` record controls what the appview shows: `allow`
