@@ -17,7 +17,8 @@ import { findFollow } from '$lib/atproto/graph'
 import { createLike, deleteLike, findLike } from '$lib/atproto/like'
 import { getRecordOrNull, toPlainRecord } from '$lib/atproto/records'
 import { hasReview, listLogs, type RespawnReplygateRecord } from '$lib/atproto/log'
-import { avatarUrlForBlob, type RespawnProfileRecord } from '$lib/atproto/profile'
+import { avatarUrlForBlob, blobUrl, type RespawnProfileRecord } from '$lib/atproto/profile'
+import { loadGameRecord } from '$lib/atproto/game'
 import { getBlobUrl, resolveLogMedia, visiblePhotos } from '$lib/atproto/grain'
 import { publicAgent, resolveActor } from '$lib/atproto/public'
 import { hydrateComment, loadComments } from '$lib/server/comments'
@@ -114,7 +115,7 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders, fetch }
 	// HappyView can apply it on read.
 	const handle = actor.handle ?? actor.did
 	const media = log.value.media ?? []
-	const [profile, replygate, viewerLike, photos, comments] = await Promise.all([
+	const [profile, replygate, viewerLike, photos, comments, gameRecord] = await Promise.all([
 		getRecordOrNull<RespawnProfileRecord>(repo, actor.did, Collections.profile, 'self'),
 		getRecordOrNull<RespawnReplygateRecord>(repo, actor.did, Collections.replygate, log.rkey),
 		user && agent ? findLike(agent, user.did, log.uri) : null,
@@ -133,6 +134,10 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders, fetch }
 			: [],
 		// The author sees the comments they hid, so they can unhide them.
 		interactive ? loadComments(log.uri, { includeHidden: isSelf }, fetch) : null,
+		// Logs are written without a cover; it lives on the author's game record.
+		log.value.cover
+			? null
+			: loadGameRecord(repo, actor.did, log.value.game.igdbId).catch(() => null),
 	])
 	// Absent `allow` means anyone; `[]` means no one; otherwise a union of rules.
 	const allow = replygate?.value.allow
@@ -155,6 +160,7 @@ export const load: PageServerLoad = async ({ params, locals, setHeaders, fetch }
 		displayName: profile?.value.displayName || handle,
 		avatarUrl: avatarUrlForBlob(actor.pds, actor.did, profile?.value.avatar),
 		log: toPlainRecord(log.value),
+		coverUrl: blobUrl(actor.pds, actor.did, (log.value.cover ?? gameRecord?.cover)?.image),
 		photos,
 		logUri: log.uri,
 		logCid: log.cid,

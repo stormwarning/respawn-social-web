@@ -6,6 +6,8 @@ import type { ActionData, PageData } from './$types'
 import SectionHeading from '$lib/components/section-heading.svelte'
 import CommentItem from '$lib/components/comment-item.svelte'
 import type { CommentList, HydratedComment } from '$lib/server/comments'
+import CoverImage from '$lib/components/cover-image.svelte'
+import GameActions from '$lib/components/game-actions.svelte'
 import LikeButton from '$lib/components/like-button.svelte'
 import RichText from '$lib/components/rich-text.svelte'
 import GrainCard from '$lib/components/grain-card.svelte'
@@ -96,194 +98,264 @@ let hideReview = $derived(
 </svelte:head>
 
 <article class="page">
-	<header>
-		<p class="person">
-			<a class="profile-link" href="/{data.handle}/"
-				><span class="avatar"><AvatarImage image={data.avatarUrl} /></span>
-				<span>{data.displayName}</span></a
-			> <span>{activityVerb(log)}</span>
-		</p>
-		<div class="title">
-			<h1><a href="/game/{log.game.slug}/">{log.game.title}</a></h1>
-			{#if edition}<p class="subtitle">{edition}</p>{/if}
-			{#if log.platform}<p class="subtitle">{log.platform}</p>{/if}
-		</div>
-		{#if log.rating || log.liked}
-			<div class="reactions">
-				{#if log.rating}
-					<RatingStars value={log.rating} />
-				{/if}
-				{#if log.liked}
-					<div class="liked" role="img" aria-label="Liked">
-						<Icon name="heart-solid"></Icon>
-					</div>
-				{/if}
-			</div>
-		{/if}
-		<time datetime={date}>{dateFormat.format(new Date(date))}</time>
-	</header>
-
-	{#if log.review?.text}
-		<section class="review">
-			{#if hideReview}
-				<p class="sub">This review contains spoilers.</p>
-				<button type="button" onclick={() => (revealedUri = data.logUri)}>Show review</button>
-			{:else}
-				<RichText value={log.review} />
-			{/if}
-			{#if externalUrl}
-				<p>
-					<a href={externalUrl} rel="nofollow ugc noopener noreferrer" target="_blank"
-						>Read the full review</a
-					>
-				</p>
-			{/if}
-		</section>
-	{/if}
-
-	<!-- Photos can spoil as much as text, so a hidden review hides them too. -->
-	{#if data.photos.length && !hideReview}
-		<section class="photos">
-			<GrainCard photos={data.photos} />
-		</section>
-	{/if}
-
-	{#if data.isLoggedIn && data.interactive}
-		<form
-			bind:this={likeForm}
-			method="POST"
-			action="?/like"
-			use:enhance={({ formData }) => {
-				const wanted = liked
-				const seq = ++likeSeq
-				formData.set('liked', String(wanted))
-				// No `update()`: it would put a like failure into `form`, where the
-				// comment box would show it as its own error.
-				return ({ result }) => {
-					// A later tap has superseded this one; its own result decides.
-					if (seq !== likeSeq) return
-					if (result.type !== 'success') liked = !wanted
-				}
-			}}
-		>
-			<LikeButton
-				size="small"
-				label={liked ? 'Liked' : 'Like'}
-				bind:liked
-				onchange={() => likeForm?.requestSubmit()}
-			/>
-		</form>
-	{/if}
-
-	{#if data.interactive}
-		<section class="comments">
-			<SectionHeading
-				>Comments{#if commentCount > 0}&nbsp;· {commentCount}{/if}</SectionHeading
-			>
-			{#if comments.length}
-				<ol class="comment-list">
-					{#each comments as comment (comment.uri)}
-						<CommentItem
-							{comment}
-							byLogAuthor={comment.author.did === data.authorDid}
-							replyingTo={replyContext(comment, commentsByUri)}
-							editedAt={comment.updatedAt}
-							onreply={data.viewerCanComment && !comment.hidden
-								? () => startReply(comment)
-								: undefined}
-							canEdit={comment.author.did === data.viewerDid && !comment.hidden}
-							onedited={applyEdit}
-							canDelete={comment.author.did === data.viewerDid}
-							canHide={data.isSelf}
-							onremove={removeComment}
-							onrestore={restoreComment}
-							onhiddenchange={setHidden}
-							onerror={(message) => (commentsError = message)}
-						/>
-					{/each}
-				</ol>
-			{/if}
-			{#if commentsCursor}
-				<form
-					method="POST"
-					action="?/moreComments"
-					use:enhance={() => {
-						commentsError = null
-						return ({ result }) => {
-							const more = result.type === 'success' ? (result.data?.more as CommentList) : null
-							if (more) {
-								const known = new Set(comments.map((c) => c.uri))
-								comments = [...comments, ...more.comments.filter((c) => !known.has(c.uri))]
-								commentsCursor = more.cursor
-							} else {
-								commentsError = 'Could not load more comments.'
-							}
-						}
-					}}
-				>
-					<input type="hidden" name="cursor" value={commentsCursor} />
-					<button class="more" type="submit">Show more comments</button>
-				</form>
-			{/if}
-			{#if commentsError}<p class="error" role="alert">{commentsError}</p>{/if}
-
-			{#if !data.isLoggedIn}
-				<p class="sub"><a href="/login/">Log in</a> to comment.</p>
-			{:else if data.viewerCanComment}
-				{#if data.commentsLimited && !data.isSelf}
-					<p class="sub">The author has limited who can comment on this log.</p>
-				{/if}
-				<form
-					method="POST"
-					action="?/comment"
-					use:enhance={() =>
-						async ({ result, update }) => {
-							const posted =
-								result.type === 'success' ? (result.data?.commented as HydratedComment) : null
-							if (posted) {
-								comments = [...comments, posted]
-								commentCount += 1
-								replyTo = null
-							}
-							// Not invalidating: the appview hasn't indexed the new comment yet,
-							// so a reload would drop it from the list.
-							await update({ invalidateAll: false })
-						}}
-				>
-					{#if replyTo}
-						<p class="replying-to">
-							Replying to {replyTo.author.displayName ??
-								replyTo.author.handle ??
-								replyTo.author.did}
-							<button
-								class="cancel-reply"
-								type="button"
-								aria-label="Cancel reply"
-								onclick={() => (replyTo = null)}><Icon name="x" /></button
-							>
+	<div class="container">
+		<div class="content">
+			<div class="main-content">
+				<section class="log">
+					<header>
+						<p class="person">
+							<a class="profile-link" href="/{data.handle}/"
+								><span class="avatar"><AvatarImage image={data.avatarUrl} /></span>
+								<span>{data.displayName}</span></a
+							> <span>{activityVerb(log)}</span>
 						</p>
-						<input type="hidden" name="parent" value={replyTo.uri} />
+						<div class="title">
+							<h1><a href="/game/{log.game.slug}/">{log.game.title}</a></h1>
+							{#if edition}<p class="subtitle">{edition}</p>{/if}
+							{#if log.platform}<p class="subtitle">{log.platform}</p>{/if}
+						</div>
+						{#if log.rating || log.liked}
+							<div class="reactions">
+								{#if log.rating}
+									<RatingStars value={log.rating} />
+								{/if}
+								{#if log.liked}
+									<div class="liked" role="img" aria-label="Liked">
+										<Icon name="heart-solid"></Icon>
+									</div>
+								{/if}
+							</div>
+						{/if}
+						<time datetime={date}>{dateFormat.format(new Date(date))}</time>
+					</header>
+
+					{#if log.review?.text}
+						<section class="review">
+							{#if hideReview}
+								<p class="sub">This review contains spoilers.</p>
+								<button type="button" onclick={() => (revealedUri = data.logUri)}
+									>Show review</button
+								>
+							{:else}
+								<RichText value={log.review} />
+							{/if}
+							{#if externalUrl}
+								<p>
+									<a href={externalUrl} rel="nofollow ugc noopener noreferrer" target="_blank"
+										>Read the full review</a
+									>
+								</p>
+							{/if}
+						</section>
 					{/if}
-					<textarea
-						bind:this={commentBox}
-						name="text"
-						rows="3"
-						maxlength="3000"
-						placeholder={replyTo ? 'Add a reply' : 'Add a comment'}
-					></textarea>
-					{#if form?.error}<p class="error">{form.error}</p>{/if}
-					<button class="button" type="submit"><span>Comment</span></button>
-				</form>
-			{:else if data.commentsClosed}
-				<p class="sub">The author has closed comments on this log.</p>
-			{:else}
-				<p class="sub">The author has limited who can comment on this log.</p>
+
+					<!-- Photos can spoil as much as text, so a hidden review hides them too. -->
+					{#if data.photos.length && !hideReview}
+						<section class="photos">
+							<GrainCard photos={data.photos} />
+						</section>
+					{/if}
+
+					{#if data.isLoggedIn && data.interactive}
+						<form
+							bind:this={likeForm}
+							method="POST"
+							action="?/like"
+							use:enhance={({ formData }) => {
+								const wanted = liked
+								const seq = ++likeSeq
+								formData.set('liked', String(wanted))
+								// No `update()`: it would put a like failure into `form`, where the
+								// comment box would show it as its own error.
+								return ({ result }) => {
+									// A later tap has superseded this one; its own result decides.
+									if (seq !== likeSeq) return
+									if (result.type !== 'success') liked = !wanted
+								}
+							}}
+						>
+							<LikeButton
+								size="small"
+								label={liked ? 'Liked' : 'Like'}
+								bind:liked
+								onchange={() => likeForm?.requestSubmit()}
+							/>
+						</form>
+					{/if}
+				</section>
+				<aside class="actions">
+					<GameActions
+						isLoggedIn={data.isLoggedIn}
+						igdbId={log.game.igdbId}
+						slug={log.game.slug}
+						title={log.game.title}
+					/>
+				</aside>
+			</div>
+
+			{#if data.interactive}
+				<section class="comments">
+					<SectionHeading
+						>Comments{#if commentCount > 0}&nbsp;· {commentCount}{/if}</SectionHeading
+					>
+					{#if comments.length}
+						<ol class="comment-list">
+							{#each comments as comment (comment.uri)}
+								<CommentItem
+									{comment}
+									byLogAuthor={comment.author.did === data.authorDid}
+									replyingTo={replyContext(comment, commentsByUri)}
+									editedAt={comment.updatedAt}
+									onreply={data.viewerCanComment && !comment.hidden
+										? () => startReply(comment)
+										: undefined}
+									canEdit={comment.author.did === data.viewerDid && !comment.hidden}
+									onedited={applyEdit}
+									canDelete={comment.author.did === data.viewerDid}
+									canHide={data.isSelf}
+									onremove={removeComment}
+									onrestore={restoreComment}
+									onhiddenchange={setHidden}
+									onerror={(message) => (commentsError = message)}
+								/>
+							{/each}
+						</ol>
+					{/if}
+					{#if commentsCursor}
+						<form
+							method="POST"
+							action="?/moreComments"
+							use:enhance={() => {
+								commentsError = null
+								return ({ result }) => {
+									const more = result.type === 'success' ? (result.data?.more as CommentList) : null
+									if (more) {
+										const known = new Set(comments.map((c) => c.uri))
+										comments = [...comments, ...more.comments.filter((c) => !known.has(c.uri))]
+										commentsCursor = more.cursor
+									} else {
+										commentsError = 'Could not load more comments.'
+									}
+								}
+							}}
+						>
+							<input type="hidden" name="cursor" value={commentsCursor} />
+							<button class="more" type="submit">Show more comments</button>
+						</form>
+					{/if}
+					{#if commentsError}<p class="error" role="alert">{commentsError}</p>{/if}
+
+					{#if !data.isLoggedIn}
+						<p class="sub"><a href="/login/">Log in</a> to comment.</p>
+					{:else if data.viewerCanComment}
+						{#if data.commentsLimited && !data.isSelf}
+							<p class="sub">The author has limited who can comment on this log.</p>
+						{/if}
+						<form
+							method="POST"
+							action="?/comment"
+							use:enhance={() =>
+								async ({ result, update }) => {
+									const posted =
+										result.type === 'success' ? (result.data?.commented as HydratedComment) : null
+									if (posted) {
+										comments = [...comments, posted]
+										commentCount += 1
+										replyTo = null
+									}
+									// Not invalidating: the appview hasn't indexed the new comment yet,
+									// so a reload would drop it from the list.
+									await update({ invalidateAll: false })
+								}}
+						>
+							{#if replyTo}
+								<p class="replying-to">
+									Replying to {replyTo.author.displayName ??
+										replyTo.author.handle ??
+										replyTo.author.did}
+									<button
+										class="cancel-reply"
+										type="button"
+										aria-label="Cancel reply"
+										onclick={() => (replyTo = null)}><Icon name="x" /></button
+									>
+								</p>
+								<input type="hidden" name="parent" value={replyTo.uri} />
+							{/if}
+							<textarea
+								bind:this={commentBox}
+								name="text"
+								rows="3"
+								maxlength="3000"
+								placeholder={replyTo ? 'Add a reply' : 'Add a comment'}
+							></textarea>
+							{#if form?.error}<p class="error">{form.error}</p>{/if}
+							<button class="button" type="submit"><span>Comment</span></button>
+						</form>
+					{:else if data.commentsClosed}
+						<p class="sub">The author has closed comments on this log.</p>
+					{:else}
+						<p class="sub">The author has limited who can comment on this log.</p>
+					{/if}
+				</section>
 			{/if}
-		</section>
-	{/if}
+		</div>
+
+		<aside class="sidebar">
+			<CoverImage image={data.coverUrl} title={log.game.title} loading="eager" />
+		</aside>
+	</div>
 </article>
 
 <style>
+.container {
+	display: flex;
+	gap: 16px;
+
+	@media (width >= 632px) {
+		gap: 64px;
+	}
+}
+
+.content {
+	display: flex;
+	flex-grow: 999;
+	flex-basis: 0;
+	flex-direction: column;
+	gap: 32px;
+}
+
+.sidebar {
+	flex-grow: 1;
+	flex-basis: clamp(100px, 16cqi, 160px);
+}
+
+.main-content {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 32px 24px;
+}
+
+.log {
+	display: flex;
+	flex-grow: 999;
+	flex-basis: 0;
+	flex-direction: column;
+	gap: 32px;
+	min-inline-size: 60%;
+
+	/**
+	 * @todo Calculate this "break" point better.
+	 */
+	@container (min-width: 838px) {
+		order: 2;
+	}
+}
+
+.actions {
+	flex-grow: 1;
+}
+
 header {
 	display: flex;
 	flex-direction: column;
