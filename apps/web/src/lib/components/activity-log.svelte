@@ -35,19 +35,23 @@ let mediaCount = $derived(log.record.media?.length ?? 0)
 			{:else}
 				<a class="profile-link" href={actor.url}>{actor.name}</a>
 			{/if}
-			<a class="activity-link" href={log.url}>
-				<span class="activity-verb">{activityVerb(log.record)}</span>
-				{#if !isReview}
+			{#if !isReview}
+				<a class="activity-link" href={log.url}>
+					<span class="activity-verb">{activityVerb(log.record)}</span>
 					<span class="activity-game">{log.record.game.title}</span>
-				{/if}
-			</a>
+				</a>
+			{:else}
+				<span class="activity-verb">{activityVerb(log.record)}</span>
+			{/if}
 			{#if log.record.rating && !isReview}
 				<RatingStars value={log.record.rating} isInline size={12} />
 			{/if}
 		</span>
 		{#if isReview}
 			<div class="log-review">
-				<CoverImage image={log.coverUrl} />
+				<a href={log.url} tabindex="-1" aria-hidden="true">
+					<CoverImage image={log.coverUrl} />
+				</a>
 				<div class="review-details">
 					<h4><a href={log.url}>{log.record.game.title}</a></h4>
 					<div class="review-reactions">
